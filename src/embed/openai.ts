@@ -84,11 +84,14 @@ export class OpenAIProvider implements EmbeddingProvider {
 	/** Private to the class, so printing the provider cannot show it. */
 	readonly #apiKey: string | undefined;
 	/** Set by a call that ran out of tries: until then later calls fail with the same error. */
-	#down: { until: number; error: EmbeddingError } | undefined;
+	#down: { until: number; at: number; error: EmbeddingError } | undefined;
+	/** Every spelling of the key worth taking out of a text, longest first. */
+	readonly #spellings: string[];
 
 	constructor(options: OpenAIOptions) {
 		const { apiKey, ...rest } = options;
 		this.#apiKey = apiKey === "" ? undefined : apiKey;
+		this.#spellings = this.#apiKey === undefined ? [] : spellings(this.#apiKey);
 		this.options = rest;
 		this.model = `${OPENAI_PROVIDER}:${options.modelName}`;
 		this.dim = options.dim;
@@ -127,7 +130,11 @@ export class OpenAIProvider implements EmbeddingProvider {
 	): Promise<Float32Array[]> {
 		const now = Date.now();
 		if (this.#down !== undefined && now < this.#down.until) {
-			throw this.#down.error;
+			const seconds = Math.max(1, Math.round((now - this.#down.at) / 1000));
+			throw new EmbeddingError(
+				`not sent: the endpoint failed ${seconds} second${seconds === 1 ? "" : "s"} ago: ${this.#down.error.message}`,
+				true,
+			);
 		}
 		const deadline = now + deadlineMs;
 		const vectors: Float32Array[] = [];
@@ -145,6 +152,7 @@ export class OpenAIProvider implements EmbeddingProvider {
 			if (error instanceof EmbeddingError && error.retryable) {
 				this.#down = {
 					until: Date.now() + (this.options.downMs ?? DEFAULT_DOWN_MS),
+					at: Date.now(),
 					error,
 				};
 			}
@@ -253,7 +261,11 @@ export class OpenAIProvider implements EmbeddingProvider {
 		}
 
 		if (!response.ok) {
-			const said = await errorText(response, (text) => this.redact(text));
+			const said = await errorText(
+				response,
+				(text) => this.redact(text),
+				(value) => this.redactValue(value),
+			);
 			const status = response.status;
 			const message = `The embedding endpoint ${where} answered HTTP ${status}${said === "" ? "" : `: ${said}`}`;
 			if (status === 429 || status >= 500 || status === 408) {
@@ -400,24 +412,88 @@ export class OpenAIProvider implements EmbeddingProvider {
 	}
 
 	/**
-	 * Text a server sent back, with the key taken out: the whole of it wherever
-	 * it appears, and then any start of it of six characters or more, which is
-	 * what is left when the server (or a cut) ended the text inside the key.
+	 * Text a server sent back, with the key taken out in every spelling a server
+	 * is likely to echo it in (`spellings`), whole first, and then any start of
+	 * one of them of six characters or more, which is what is left when the
+	 * server (or a cut) ended the text inside it.
 	 */
 	private redact(text: string): string {
-		const key = this.#apiKey;
-		if (key === undefined) {
-			return text;
+		let clean = text;
+		for (const form of this.#spellings) {
+			clean = clean.split(form).join("[key]");
 		}
-		let clean = text.split(key).join("[key]");
-		for (let length = key.length - 1; length >= MIN_KEY_FRAGMENT; length--) {
-			clean = clean.split(key.slice(0, length)).join("[key]");
+		const fragments = new Set<string>();
+		for (const form of this.#spellings) {
+			for (let length = form.length - 1; length >= MIN_KEY_FRAGMENT; length--) {
+				fragments.add(form.slice(0, length));
+			}
+		}
+		for (const fragment of [...fragments].sort((a, b) => b.length - a.length)) {
+			clean = clean.split(fragment).join("[key]");
 		}
 		return clean;
+	}
+
+	/** A parsed JSON value with the key taken out of every string in it, names included. */
+	private redactValue(value: unknown): unknown {
+		if (typeof value === "string") {
+			return this.redact(value);
+		}
+		if (Array.isArray(value)) {
+			return value.map((item) => this.redactValue(item));
+		}
+		if (typeof value === "object" && value !== null) {
+			return Object.fromEntries(
+				Object.entries(value).map(([name, item]) => [
+					this.redact(name),
+					this.redactValue(item),
+				]),
+			);
+		}
+		return value;
 	}
 }
 
 const KEY_VARIABLE_SETTING = "LATTICE_EMBED_API_KEY_ENV";
+
+/**
+ * The ways a key can come back in text: itself; escaped as JSON would (`\/`,
+ * `\uXXXX` in either case); percent-encoded; and base64 (and base64url) of the
+ * bare key and of `Bearer <key>`, at each of the three alignments it can have
+ * inside a longer base64 text, so only the characters the key alone decides are
+ * matched. Longest first, so a form is removed before a piece of it is.
+ */
+function spellings(key: string): string[] {
+	const forms = new Set<string>([key]);
+	const escaped = JSON.stringify(key).slice(1, -1);
+	forms.add(escaped);
+	forms.add(escaped.replaceAll("/", "\\/"));
+	const unicode = [...key]
+		.map((char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`)
+		.join("");
+	forms.add(unicode);
+	forms.add(unicode.replace(/[a-f]/g, (c) => c.toUpperCase()));
+	forms.add(encodeURIComponent(key));
+	forms.add(encodeURI(key));
+	// Form encoding writes a space as `+` and keeps `~` and a few more as they are.
+	forms.add(encodeURIComponent(key).replace(/%20/g, "+"));
+	for (const secret of [key, `Bearer ${key}`]) {
+		const bytes = new TextEncoder().encode(secret);
+		for (let filler = 0; filler < 3; filler++) {
+			const padded = new Uint8Array(filler + bytes.length);
+			padded.set(bytes, filler);
+			const text = btoa(String.fromCharCode(...padded));
+			const start = Math.ceil((8 * filler) / 6);
+			const end = Math.floor((8 * padded.length) / 6);
+			const standard = text.slice(start, end);
+			forms.add(standard);
+			forms.add(standard.replaceAll("+", "-").replaceAll("/", "_"));
+		}
+	}
+	return [...forms]
+		.filter((form) => form.length >= MIN_KEY_FRAGMENT)
+		.sort((a, b) => b.length - a.length);
+}
 
 /** The endpoint as a person should see it: no credentials, no query string. */
 function describeEndpoint(baseUrl: string): string {
@@ -437,24 +513,27 @@ function describeEndpoint(baseUrl: string): string {
 async function errorText(
 	response: Response,
 	redact: (text: string) => string,
+	redactValue: (value: unknown) => unknown,
 ): Promise<string> {
 	let text = "";
 	try {
-		text = redact((await response.text()).slice(0, BODY_READ));
+		text = (await response.text()).slice(0, BODY_READ);
 	} catch {
 		return "";
 	}
 	try {
-		const parsed = JSON.parse(text) as {
+		// Parsed before anything is taken out, so the key is found as the server
+		// meant it (an escape decoded) and removed from every string value, then
+		// the answer is read from what is left.
+		const parsed = redactValue(JSON.parse(text)) as {
 			error?: { message?: unknown } | string;
-		};
+		} | null;
 		const said =
-			typeof parsed.error === "string" ? parsed.error : parsed.error?.message;
-		if (typeof said === "string") {
-			text = said;
-		}
+			typeof parsed?.error === "string" ? parsed.error : parsed?.error?.message;
+		text = typeof said === "string" ? said : JSON.stringify(parsed);
 	} catch {
-		// Not JSON: the text itself is the best there is.
+		// Not JSON, or cut short: the text itself is the best there is, with the
+		// key taken out in the spellings it has in raw text (JSON escapes too).
 	}
 	text = redact(text).replace(/\s+/g, " ").trim();
 	return text.length > BODY_LIMIT ? `${text.slice(0, BODY_LIMIT)}...` : text;

@@ -485,11 +485,11 @@ export function createLatticeServer(options: ServerOptions): LatticeServer {
 
 	defineTool(
 		"confirm",
-		"Mark sections checked (id and the version you read), once confirmed against sources. james_said: his words, only if James confirmed it in this session.",
+		"Mark sections checked (id and the version you read), once confirmed against sources. human_said: their words, only if a person confirmed it in this session.",
 		{
 			note,
 			sections: z.array(z.object({ id: z.string(), version: z.number() })),
-			james_said: z.string().optional(),
+			human_said: z.string().optional(),
 			...why,
 		},
 		(args) => write((ctx) => confirmSections(ctx, args)),

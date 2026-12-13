@@ -951,7 +951,7 @@ describe("rename_note and archive_note", () => {
 });
 
 describe("confirm", () => {
-	test("an agent's check is shown as agent, James's as james, and a later write unchecks only the section it touched", async () => {
+	test("an agent's check is shown as agent, a person's as human, and a later write unchecks only the section it touched", async () => {
 		const { call } = await fresh();
 
 		const agent = await call("confirm", {
@@ -960,25 +960,25 @@ describe("confirm", () => {
 			by: "checker",
 			reason: "checked against the sources",
 		});
-		const james = await call("confirm", {
+		const human = await call("confirm", {
 			note: "research/jev-reranker",
 			sections: v1("s2"),
-			james_said: "Yes, that finding is right.",
+			human_said: "Yes, that finding is right.",
 		});
 
 		expect(agent.isError).toBe(false);
-		expect(james.isError).toBe(false);
+		expect(human.isError).toBe(false);
 		let note = await read(call, "research/jev-reranker");
 		expect(outlineOf(note)).toEqual([
 			["s1", 1, "unchecked"],
-			["s2", 1, "james"],
+			["s2", 1, "human"],
 			["s3", 1, "agent"],
 		]);
 		expect(note.checked).toBe(2);
 		const recalled = await call("recall", {
 			question: "reciprocal rank fusion",
 		});
-		expect(at(recalled.body, "passages", 0, "checked")).toBe("james");
+		expect(at(recalled.body, "passages", 0, "checked")).toBe("human");
 
 		await call("append", {
 			note: "research/jev-reranker",
@@ -998,17 +998,17 @@ describe("confirm", () => {
 				.slice(0, 3),
 		).toEqual([
 			["append", undefined],
-			["confirm", "James said: Yes, that finding is right."],
+			["confirm", "A person said: Yes, that finding is right."],
 			["confirm", "checked against the sources"],
 		]);
 	});
 
-	test("an agent's check does not replace James's, and checking what is checked changes nothing", async () => {
+	test("an agent's check does not replace a person's, and checking what is checked changes nothing", async () => {
 		const { call } = await fresh();
 		await call("confirm", {
 			note: "research/exa-limits",
 			sections: v1("s1"),
-			james_said: "Fine.",
+			human_said: "Fine.",
 		});
 
 		const agent = await call("confirm", {
@@ -1019,17 +1019,17 @@ describe("confirm", () => {
 		expect(agent.isError).toBe(false);
 		expect(agent.body).toMatchObject({ unchanged: true });
 		expect(outlineOf(await read(call, "research/exa-limits"))[0][2]).toBe(
-			"james",
+			"human",
 		);
 	});
 
-	test("james_said empty is refused", async () => {
+	test("human_said empty is refused", async () => {
 		const { call } = await fresh();
 
 		const result = await call("confirm", {
 			note: "research/exa-limits",
 			sections: v1("s1"),
-			james_said: " ",
+			human_said: " ",
 		});
 
 		expect(result.isError).toBe(true);
@@ -1372,7 +1372,7 @@ describe("reading an earlier version", () => {
 		await step("set_fields", { status: "reviewed", add_tags: ["t"] });
 		await step("confirm", {
 			sections: [{ id: "s3", version: 3 }],
-			james_said: "ok",
+			human_said: "ok",
 		});
 		// Nothing later touched the added section, so its undo is allowed.
 		await step("revert", { change: extra, note: undefined });
@@ -1781,7 +1781,7 @@ describe("sections stay where their headings are", () => {
 });
 
 describe("confirm checks what was read", () => {
-	test("a section rewritten since it was read is not confirmed, as an agent or as James", async () => {
+	test("a section rewritten since it was read is not confirmed, as an agent or as a person", async () => {
 		const home = await storeHome();
 		const one = await session(home);
 		const two = await session(home);
@@ -1795,13 +1795,13 @@ describe("confirm checks what was read", () => {
 			note: "research/jev-reranker",
 			sections: v1("s2"),
 		});
-		const james = await one.call("confirm", {
+		const human = await one.call("confirm", {
 			note: "research/jev-reranker",
 			sections: v1("s2"),
-			james_said: "That finding is right.",
+			human_said: "That finding is right.",
 		});
 
-		for (const result of [agent, james]) {
+		for (const result of [agent, human]) {
 			expect(result.isError).toBe(true);
 			expect(result.body.refused).toBe(
 				"s2 is at version 2; you read version 1. It changed since you read it.",
@@ -1824,17 +1824,17 @@ describe("confirm checks what was read", () => {
 		expect((await read(call, "research/jev-reranker")).checked).toBe(0);
 	});
 
-	test("an agent cannot confirm as James by naming itself James", async () => {
+	test("an agent cannot confirm as a person by naming itself human", async () => {
 		const { call } = await fresh();
 
 		const result = await call("confirm", {
 			note: "research/exa-limits",
 			sections: v1("s1"),
-			by: "James",
+			by: "Human",
 		});
 
 		expect(result.isError).toBe(true);
-		expect(result.body.refused).toBe("An agent cannot confirm as James.");
+		expect(result.body.refused).toBe("An agent cannot confirm as a person.");
 		const log = await call("history", {
 			note: "research/exa-limits",
 			limit: 1,

@@ -24,11 +24,11 @@ export function isRefusal(value: unknown): value is Refusal {
 }
 
 /** The words a section's trust is shown in. */
-export type Checked = "unchecked" | "agent" | "james";
+export type Checked = "unchecked" | "agent" | "human";
 
 export function checkedLabel(trust: Trust): Checked {
 	return trust === "human-reviewed"
-		? "james"
+		? "human"
 		: trust === "machine-confirmed"
 			? "agent"
 			: "unchecked";

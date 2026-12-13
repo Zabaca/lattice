@@ -52,7 +52,7 @@ CREATE TABLE IF NOT EXISTS note_names (
 -- sections joined in order are the note's markdown exactly. 'sid' is the
 -- section's id within its note (s1, s2, ...), given once and never reused.
 -- 'trust' is checked-ness: unverified, machine-confirmed (an agent checked
--- it) or human-reviewed (James did).
+-- it) or human-reviewed (a person did).
 CREATE TABLE IF NOT EXISTS sections (
 	id         INTEGER PRIMARY KEY,
 	concept_id INTEGER NOT NULL REFERENCES concepts(id) ON DELETE CASCADE,

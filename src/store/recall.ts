@@ -17,7 +17,7 @@ import {
 	search,
 	searchConcepts,
 } from "../search/search.js";
-import { checkedLabel, firstLine } from "./read.js";
+import { type Checked, checkedLabel, firstLine } from "./read.js";
 import type { Trust } from "./store.js";
 
 export interface RecallInput {
@@ -54,7 +54,7 @@ export interface Passage extends Flags {
 	section: string | null;
 	heading: string | null;
 	text: string;
-	checked: "unchecked" | "agent" | "james";
+	checked: Checked;
 }
 
 export interface NoteHit extends Flags {

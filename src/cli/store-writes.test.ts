@@ -103,7 +103,7 @@ describe("lattice revert", () => {
 			"--reason",
 			"it was wrong",
 			"--by",
-			"james",
+			"ada",
 		]);
 
 		expect(result.code).toBe(0);
@@ -122,7 +122,7 @@ describe("lattice revert", () => {
 				{
 					kind: "revert",
 					reason: "it was wrong",
-					who: { client: "lattice cli", by: "james" },
+					who: { client: "lattice cli", by: "ada" },
 					undoes: made.body.change,
 				},
 			],
@@ -328,7 +328,7 @@ describe("lattice export", () => {
 		await call("confirm", {
 			note: "research/jev-reranker",
 			sections: [{ id: "s2", version: 2 }],
-			james_said: "yes",
+			human_said: "yes",
 		});
 		await call("rename_note", {
 			note: "research/jev-reranker",
@@ -346,7 +346,7 @@ describe("lattice export", () => {
 		expect(matter(renamed).data).toMatchObject({
 			title: "Jev as a Lattice reranker",
 			version: 4,
-			// The append touched s2 (Key findings, now at version 2), which James
+			// The append touched s2 (Key findings, now at version 2), which a person
 			// then confirmed as read, so exactly one section is checked.
 			checked: "1 of 3 sections",
 		});

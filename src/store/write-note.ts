@@ -430,10 +430,27 @@ export interface ConfirmInput {
 	note: string;
 	/** Each section to mark, with the version the caller read. */
 	sections: Array<{ id: string; version: number }>;
-	/** What James said, when he confirmed it in this session. */
-	james_said?: string;
+	/** What the person said, when they confirmed it in this session. */
+	human_said?: string;
 	reason?: string;
 	by?: string;
+}
+
+/**
+ * Who a person's check is recorded as. Stores written before this name hold
+ * another in `checked_by`; nothing reads it back to decide anything, because
+ * whether a section is checked, and by whom in kind, is its `trust`.
+ */
+const HUMAN = "human";
+
+/**
+ * Words an agent's `by` may not be, because they say a person checked it. A
+ * person's own name cannot be told from an agent's here; these can.
+ */
+const PERSON_WORDS = new Set([HUMAN, "person", "a person", "user", "owner"]);
+
+function claimsAPerson(by: string | undefined): boolean {
+	return by !== undefined && PERSON_WORDS.has(by.trim().toLowerCase());
 }
 
 const RANK: Record<Trust, number> = {
@@ -450,17 +467,17 @@ export async function confirmSections(
 	if (isRefusal(found)) {
 		return found;
 	}
-	const james = input.james_said !== undefined;
-	if (james && input.james_said?.trim() === "") {
+	const human = input.human_said !== undefined;
+	if (human && input.human_said?.trim() === "") {
 		return refuse(
-			"james_said is empty.",
-			"Give James's own words, or leave james_said out to confirm as an agent.",
+			"human_said is empty.",
+			"Give the person's own words, or leave human_said out to confirm as an agent.",
 		);
 	}
-	if (!james && input.by?.trim().toLowerCase() === "james") {
+	if (!human && claimsAPerson(input.by)) {
 		return refuse(
-			"An agent cannot confirm as James.",
-			"Leave `by` as your own name, or pass james_said with his words if he confirmed it in this session.",
+			"An agent cannot confirm as a person.",
+			"Leave `by` as your own name, or pass human_said with the person's words if they confirmed it in this session.",
 		);
 	}
 	if (input.sections.length === 0) {
@@ -469,9 +486,9 @@ export async function confirmSections(
 			"Name each section with the version you read (read_note's outline shows both).",
 		);
 	}
-	const trust: Trust = james ? "human-reviewed" : "machine-confirmed";
-	const by = james
-		? "james"
+	const trust: Trust = human ? "human-reviewed" : "machine-confirmed";
+	const by = human
+		? HUMAN
 		: (input.by ?? ctx.who.by ?? ctx.who.client ?? "agent");
 	const at = ctx.now?.() ?? new Date().toISOString();
 
@@ -480,7 +497,9 @@ export async function confirmSections(
 		found.id,
 		"confirm",
 		{
-			reason: james ? `James said: ${input.james_said?.trim()}` : input.reason,
+			reason: human
+				? `A person said: ${input.human_said?.trim()}`
+				: input.reason,
 			by: input.by,
 		},
 		(snap) => {
@@ -509,9 +528,9 @@ export async function confirmSections(
 			if (ops.length === 0) {
 				return {
 					ops,
-					skip: james
-						? "Those sections are already checked by James."
-						: "Those sections are already checked (an agent's check does not replace James's).",
+					skip: human
+						? "Those sections are already checked by a person."
+						: "Those sections are already checked (an agent's check does not replace a person's).",
 				};
 			}
 			return { ops };

@@ -150,8 +150,10 @@ describe("changes to a note", () => {
 
 	test("a section a change touches is unchecked again and its version rises; the others keep theirs", () => {
 		const { db, created } = seeded();
+		// Planted as a store written before the person's check was recorded as
+		// "human": the person's own name in checked_by. It still reads as human.
 		db.query(
-			"UPDATE sections SET trust = 'human-reviewed', checked_by = 'james' WHERE sid IN ('s1', 's2')",
+			"UPDATE sections SET trust = 'human-reviewed', checked_by = 'ada' WHERE sid IN ('s1', 's2')",
 		).run();
 
 		changeNote(db, created.conceptId, {
@@ -167,7 +169,7 @@ describe("changes to a note", () => {
 			throw new Error(read.refused);
 		}
 		expect(read.outline.map((s) => [s.id, s.checked, s.version])).toEqual([
-			["s1", "james", 1],
+			["s1", "human", 1],
 			["s2", "unchecked", 2],
 			["s3", "unchecked", 1],
 		]);

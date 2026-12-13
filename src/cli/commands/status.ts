@@ -41,7 +41,7 @@ export function runStatus(context: CommandContext): CommandOutput {
 			`Store: ${paths.store}`,
 			"",
 			`Notes:     ${stats.notes.total} (${types}); ${stats.notes.old} old, ${stats.notes.archived} archived`,
-			`Sections:  ${stats.sections.total}; ${stats.sections.unchecked} unchecked, ${stats.sections.by_agent} checked by an agent, ${stats.sections.by_james} by James`,
+			`Sections:  ${stats.sections.total}; ${stats.sections.unchecked} unchecked, ${stats.sections.by_agent} checked by an agent, ${stats.sections.by_human} by a person`,
 			`Changes:   ${stats.changes.last_7_days} in the last 7 days${
 				stats.changes.last === null
 					? ""

@@ -87,7 +87,7 @@ plus what files had held (a test pins the layout):
 - `sections` is the note's text: ordered, each with an id (`s1`, `s2`, ...) given
   once and never reused, its heading and depth, its text, its own version and its
   `trust` (`unverified`, `machine-confirmed` for checked by an agent,
-  `human-reviewed` for checked by James). The sections joined in order are the
+  `human-reviewed` for checked by a person). The sections joined in order are the
   note's body exactly. `chunks.section_id` is the section a passage starts in.
 - `changes`, `change_sections` and `change_fields`: every write, with the text or
   value before and after. A section's entry also keeps the version it had and
@@ -275,8 +275,14 @@ part keeps the id. `append` goes to the named section, else "Key findings" (a
 Topic hub's "Research"), else the last. A rename gives a new name from the type
 and title; the old name stays in `note_names`, and links resolve through it
 (`resolveLinks` in `derive.ts`). `confirm` takes each section with the version
-read; `james_said` makes it "checked by James", and an agent cannot pass itself
-off as James with `by`.
+read; `human_said` (the person's words) makes it "checked by a person", shown
+as `human`. An agent cannot pass itself off as one with `by` (`human`, `person`,
+`user`, `owner` are refused), and `confirm` refuses a field it does not take
+rather than dropping it, so a person's words under another name never land as
+an agent's check. Which
+of the two checked a section is its `trust`, never `checked_by`, so a store
+written before the rename, whose person's checks carry a name there, reads the
+same.
 
 ### Snapshots, the copy off the Mac, and export
 

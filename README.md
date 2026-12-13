@@ -104,7 +104,7 @@ what to do next.
 | `append` | Add a finding to a section (default "Key findings"), with its source. |
 | `set_fields` | Title, description, status, stale-after date, tags and sources. |
 | `rename_note`, `archive_note` | A new name (the old one keeps working); hide a note without losing it. |
-| `confirm` | Mark sections checked, by the caller or (on James's word) by the person. A later write unchecks the section it touched. |
+| `confirm` | Mark sections checked, by the caller or (on a person's word, `human_said`) by that person. A later write unchecks the section it touched. |
 | `revert` | Undo one change, or put a note back as at a version. Refused, naming the change, when a later one touched the same section. |
 
 A note is its fields plus an ordered list of sections, each with a short id that

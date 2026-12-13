@@ -221,16 +221,36 @@ export function createLatticeServer(options: ServerOptions): LatticeServer {
 		shape: Shape,
 		run: (args: z.infer<z.ZodObject<Shape>>) => Promise<CallToolResult>,
 		readOnly = false,
+		/**
+		 * When given, a field the tool does not take is refused with this as
+		 * what to do, rather than dropped unseen (the SDK's default). For a
+		 * tool where a misnamed field would change what the call means.
+		 */
+		unknownNext?: string,
 	): void => {
 		listing.push({ name, description, shape, readOnly });
 		mcp.registerTool(
 			name,
 			{
 				description,
-				inputSchema: shape,
+				inputSchema: unknownNext === undefined ? shape : z.looseObject(shape),
 				annotations: readOnly ? { readOnlyHint: true } : undefined,
 			},
-			((args: z.infer<z.ZodObject<Shape>>) => run(args)) as never,
+			((args: z.infer<z.ZodObject<Shape>>) => {
+				const unknown =
+					unknownNext === undefined
+						? []
+						: Object.keys(args).filter((key) => !(key in shape));
+				if (unknown.length > 0) {
+					return Promise.resolve(
+						refusal({
+							refused: `${name} does not take ${unknown.join(", ")}.`,
+							next: unknownNext as string,
+						}),
+					);
+				}
+				return run(args);
+			}) as never,
 		);
 	};
 
@@ -485,14 +505,18 @@ export function createLatticeServer(options: ServerOptions): LatticeServer {
 
 	defineTool(
 		"confirm",
-		"Mark sections checked (id and the version you read), once confirmed against sources. james_said: his words, only if James confirmed it in this session.",
+		"Mark sections checked (id and the version you read), once confirmed against sources. human_said: their words, only if a person confirmed it in this session.",
 		{
 			note,
 			sections: z.array(z.object({ id: z.string(), version: z.number() })),
-			james_said: z.string().optional(),
+			human_said: z.string().optional(),
 			...why,
 		},
 		(args) => write((ctx) => confirmSections(ctx, args)),
+		false,
+		// A check meant as a person's must never land as an agent's because a
+		// field was misnamed (an older client's `james_said`, say).
+		"A person's words go in human_said; leave it out to confirm as an agent. Nothing was checked.",
 	);
 
 	defineTool(

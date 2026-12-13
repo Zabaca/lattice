@@ -101,7 +101,7 @@ export interface Stats {
 		total: number;
 		unchecked: number;
 		by_agent: number;
-		by_james: number;
+		by_human: number;
 	};
 	changes: {
 		last_7_days: number;
@@ -204,7 +204,7 @@ export function collectStats(db: Database, input: StatsInput): Stats {
 			total: one<{ n: number }>("SELECT count(*) AS n FROM sections")?.n ?? 0,
 			unchecked: trust("unverified"),
 			by_agent: trust("machine-confirmed"),
-			by_james: trust("human-reviewed"),
+			by_human: trust("human-reviewed"),
 		},
 		changes: {
 			last_7_days:

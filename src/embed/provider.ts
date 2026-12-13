@@ -12,8 +12,15 @@
  * pipeline testable.
  */
 
+import { ChildProvider } from "./child.js";
 import { EmbeddingError } from "./errors.js";
-import { createLocalProvider, type ProgressReporter } from "./local.js";
+import { resolveIdleMs } from "./idle.js";
+import {
+	createLocalProvider,
+	type ProgressReporter,
+	resolveModelSource,
+} from "./local.js";
+import { resolveModelChoice } from "./models.js";
 import { STUB_PROVIDER, stubProviderFromEnv } from "./stub.js";
 
 export { EmbeddingError } from "./errors.js";
@@ -59,6 +66,18 @@ export interface EmbeddingProvider {
 	 * not implement it.
 	 */
 	prepare?(report: ProgressReporter): Promise<void>;
+	/** Let go of what the provider holds (a process, a model). */
+	close?(): Promise<void>;
+}
+
+export interface SelectOptions {
+	/**
+	 * Run a real model in a child process that stops when idle, rather than in
+	 * this one (`child.ts`). For a process that lives long and embeds now and
+	 * then: a session's server. A command that runs and exits keeps it in
+	 * process. `LATTICE_EMBED_IDLE_SECONDS=0` keeps it in process too.
+	 */
+	isolate?: boolean;
 }
 
 /**
@@ -70,9 +89,24 @@ export interface EmbeddingProvider {
 export function selectProvider(
 	env: Record<string, string | undefined>,
 	report?: ProgressReporter,
+	options: SelectOptions = {},
 ): EmbeddingProvider {
 	const name = env.LATTICE_EMBED_PROVIDER?.trim() || "local";
 	if (name === "local") {
+		const idleMs = options.isolate ? resolveIdleMs(env) : 0;
+		if (idleMs > 0) {
+			const choice = resolveModelChoice(env);
+			// Refuses here, as in process, when the model is missing and
+			// downloading is off.
+			resolveModelSource(env, choice.model);
+			return new ChildProvider({
+				model: choice.model.name,
+				dim: choice.dim,
+				source: choice.source,
+				env,
+				idleMs,
+			});
+		}
 		return createLocalProvider(env, report);
 	}
 	if (name === STUB_PROVIDER) {

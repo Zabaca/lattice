@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { ChildProvider } from "./child.js";
 import { selectProvider } from "./provider.js";
 
 /**
@@ -55,5 +56,33 @@ describe.skipIf(!enabled)("the real local model", () => {
 		expect(similarity(question, orders)).toBeGreaterThan(
 			similarity(question, weather),
 		);
+	}, 600_000);
+
+	test("run in a child that stops when idle, it answers as in process, before and after", async () => {
+		const text = "The orders table holds one row per completed purchase.";
+		const child = new ChildProvider({
+			model: provider.model,
+			dim: provider.dim,
+			source: provider.source,
+			env: {
+				...process.env,
+				LATTICE_EMBED_PROVIDER: "local",
+				LATTICE_MODEL_DIR: process.env.LATTICE_MODEL_DIR,
+			},
+			idleMs: 1_000,
+			entry: join(import.meta.dir, "..", "main.ts"),
+		});
+
+		const [inProcess] = await provider.embed([text]);
+		const [before] = await child.embed([text]);
+		const first = child.pid;
+		await new Promise((done) => setTimeout(done, 2_000));
+		expect(child.pid).toBeUndefined();
+		const [after] = await child.embed([text]);
+
+		expect(child.pid).not.toBe(first);
+		expect(similarity(inProcess, before)).toBeCloseTo(1, 5);
+		expect(similarity(before, after)).toBeCloseTo(1, 5);
+		await child.close();
 	}, 600_000);
 });

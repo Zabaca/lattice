@@ -6,6 +6,12 @@
  */
 
 import { runCli } from "./cli/run.js";
+import { EMBEDDER_ARG, serveEmbedder } from "./embed/child.js";
+
+// A session's server runs its embedding model in a child started this way.
+if (process.argv[2] === EMBEDDER_ARG) {
+	await serveEmbedder(process.env);
+}
 
 /** Progress is written as it happens; the result carries the same lines. */
 const result = await runCli({

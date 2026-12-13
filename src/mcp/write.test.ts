@@ -1842,6 +1842,45 @@ describe("confirm checks what was read", () => {
 		expect(at(log.body, "changes", 0, "kind")).toBe("import");
 	});
 
+	test("any by that claims a person is refused for an agent's check", async () => {
+		const { call } = await fresh();
+
+		for (const by of ["human", " Person ", "a person", "USER", "owner"]) {
+			const result = await call("confirm", {
+				note: "research/exa-limits",
+				sections: v1("s1"),
+				by,
+			});
+			expect(result.isError).toBe(true);
+			expect(result.body.refused).toBe("An agent cannot confirm as a person.");
+		}
+		expect(outlineOf(await read(call, "research/exa-limits"))[0][2]).toBe(
+			"unchecked",
+		);
+	});
+
+	test("a field confirm does not take is refused, so a person's words under an old name never land as an agent's check", async () => {
+		const { call } = await fresh();
+
+		const result = await call("confirm", {
+			note: "research/exa-limits",
+			sections: v1("s1"),
+			james_said: "Yes, that is right.",
+		});
+
+		expect(result.isError).toBe(true);
+		expect(result.body.refused).toBe("confirm does not take james_said.");
+		expect(String(result.body.next)).toContain("human_said");
+		expect(outlineOf(await read(call, "research/exa-limits"))[0][2]).toBe(
+			"unchecked",
+		);
+		const log = await call("history", {
+			note: "research/exa-limits",
+			limit: 1,
+		});
+		expect(at(log.body, "changes", 0, "kind")).toBe("import");
+	});
+
 	test("with no sections named there is nothing to confirm", async () => {
 		const { call } = await fresh();
 

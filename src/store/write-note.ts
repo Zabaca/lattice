@@ -443,6 +443,16 @@ export interface ConfirmInput {
  */
 const HUMAN = "human";
 
+/**
+ * Words an agent's `by` may not be, because they say a person checked it. A
+ * person's own name cannot be told from an agent's here; these can.
+ */
+const PERSON_WORDS = new Set([HUMAN, "person", "a person", "user", "owner"]);
+
+function claimsAPerson(by: string | undefined): boolean {
+	return by !== undefined && PERSON_WORDS.has(by.trim().toLowerCase());
+}
+
 const RANK: Record<Trust, number> = {
 	unverified: 0,
 	"machine-confirmed": 1,
@@ -464,7 +474,7 @@ export async function confirmSections(
 			"Give the person's own words, or leave human_said out to confirm as an agent.",
 		);
 	}
-	if (!human && input.by?.trim().toLowerCase() === HUMAN) {
+	if (!human && claimsAPerson(input.by)) {
 		return refuse(
 			"An agent cannot confirm as a person.",
 			"Leave `by` as your own name, or pass human_said with the person's words if they confirmed it in this session.",

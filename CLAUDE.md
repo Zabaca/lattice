@@ -276,7 +276,10 @@ Topic hub's "Research"), else the last. A rename gives a new name from the type
 and title; the old name stays in `note_names`, and links resolve through it
 (`resolveLinks` in `derive.ts`). `confirm` takes each section with the version
 read; `human_said` (the person's words) makes it "checked by a person", shown
-as `human`, and an agent cannot pass itself off as one with `by: "human"`. Which
+as `human`. An agent cannot pass itself off as one with `by` (`human`, `person`,
+`user`, `owner` are refused), and `confirm` refuses a field it does not take
+rather than dropping it, so a person's words under another name never land as
+an agent's check. Which
 of the two checked a section is its `trust`, never `checked_by`, so a store
 written before the rename, whose person's checks carry a name there, reads the
 same.

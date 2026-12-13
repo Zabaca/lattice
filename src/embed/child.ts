@@ -101,10 +101,35 @@ export class ChildProvider implements EmbeddingProvider {
 		return this.child.release();
 	}
 
-	private ask(kind: Request["kind"], texts: string[]): Promise<Float32Array[]> {
+	/**
+	 * Ask the running child, starting one if none runs. A child that goes away
+	 * before answering (it died, or was stopped as it was asked) is not the
+	 * text's fault, so the request is sent once more to a fresh child: without
+	 * that, a write landing just then would keep a passage with no vector until
+	 * someone ran `lattice embed`. A second child going the same way fails the
+	 * request as retryable.
+	 */
+	private async ask(
+		kind: Request["kind"],
+		texts: string[],
+	): Promise<Float32Array[]> {
 		if (texts.length === 0) {
-			return Promise.resolve([]);
+			return [];
 		}
+		try {
+			return await this.once(kind, texts);
+		} catch (error) {
+			if (!(error instanceof ChildGone)) {
+				throw error;
+			}
+			return this.once(kind, texts);
+		}
+	}
+
+	private once(
+		kind: Request["kind"],
+		texts: string[],
+	): Promise<Float32Array[]> {
 		return this.child.use(
 			(child) =>
 				new Promise<Float32Array[]>((resolve, reject) => {
@@ -114,7 +139,10 @@ export class ChildProvider implements EmbeddingProvider {
 						child.process.send({ id, kind, texts } satisfies Request);
 					} catch (error) {
 						child.pending.delete(id);
-						reject(gone(error));
+						// Its exit may not have been heard yet: forget it now, so
+						// the next attempt starts a new one.
+						this.child.discard(child);
+						reject(new ChildGone(error));
 					}
 				}),
 		);
@@ -161,7 +189,7 @@ export class ChildProvider implements EmbeddingProvider {
 						this.running = undefined;
 					}
 					this.child.discard(child);
-					const error = gone(
+					const error = new ChildGone(
 						`the embedding process ended (${signal ?? `exit ${code}`})`,
 					);
 					for (const waiting of pending.values()) {
@@ -187,9 +215,11 @@ export class ChildProvider implements EmbeddingProvider {
 }
 
 /** A child that went away mid-request: worth another try, which starts a new one. */
-function gone(cause: unknown): EmbeddingError {
-	const message = cause instanceof Error ? cause.message : String(cause);
-	return new EmbeddingError(`Embedding failed: ${message}`, true);
+class ChildGone extends EmbeddingError {
+	constructor(cause: unknown) {
+		const message = cause instanceof Error ? cause.message : String(cause);
+		super(`Embedding failed: ${message}`, true);
+	}
 }
 
 /**
@@ -203,11 +233,16 @@ export async function serveEmbedder(
 	const send = (reply: Reply) => process.send?.(reply);
 	let provider: EmbeddingProvider | undefined;
 	let queue = Promise.resolve();
+	// For tests: a child slow enough to be stopped while it is answering.
+	const delay = Number(env.LATTICE_EMBEDDER_DELAY_MS) || 0;
 
 	process.on("disconnect", () => process.exit(0));
 	process.on("message", (message: Request) => {
 		queue = queue.then(async () => {
 			try {
+				if (delay > 0) {
+					await new Promise((done) => setTimeout(done, delay));
+				}
 				provider ??= selectProvider(env);
 				const vectors =
 					message.kind === "questions"

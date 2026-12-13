@@ -35,6 +35,20 @@ function alive(pid: number): boolean {
 
 const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
 
+/** The pid of the child the provider is running, once it is not `other`. */
+async function startedChild(
+	provider: ChildProvider,
+	other?: number,
+): Promise<number> {
+	for (let i = 0; i < 100; i++) {
+		if (provider.pid !== undefined && provider.pid !== other) {
+			return provider.pid;
+		}
+		await wait(10);
+	}
+	throw new Error("no child started");
+}
+
 async function gone(pid: number): Promise<boolean> {
 	for (let i = 0; i < 50 && alive(pid); i++) {
 		await wait(20);
@@ -110,6 +124,40 @@ describe("the embedding model in a child process", () => {
 		expect(await provider.embed(["two"])).toHaveLength(1);
 		expect(provider.pid).not.toBe(first);
 		await provider.close();
+	});
+
+	test("a child that dies while answering is asked again in a fresh one, once", async () => {
+		const provider = child(10_000, { LATTICE_EMBEDDER_DELAY_MS: "400" });
+		const local = selectProvider({ LATTICE_EMBED_PROVIDER: "hash" });
+
+		const pending = provider.embed(["a passage being written"]);
+		const first = await startedChild(provider);
+		await wait(150);
+		process.kill(first, "SIGKILL");
+
+		expect(await pending).toEqual(
+			await local.embed(["a passage being written"]),
+		);
+		expect(provider.pid).not.toBe(first);
+		await provider.close();
+	});
+
+	test("when the fresh child dies too, the request fails as retryable", async () => {
+		const provider = child(10_000, { LATTICE_EMBEDDER_DELAY_MS: "400" });
+
+		const pending = provider
+			.embed(["a passage being written"])
+			.catch((error: unknown) => error);
+		const first = await startedChild(provider);
+		await wait(150);
+		process.kill(first, "SIGKILL");
+		const second = await startedChild(provider, first);
+		await wait(150);
+		process.kill(second, "SIGKILL");
+
+		const failure = await pending;
+		expect(failure).toBeInstanceOf(EmbeddingError);
+		expect((failure as EmbeddingError).retryable).toBe(true);
 	});
 
 	test("close stops it", async () => {

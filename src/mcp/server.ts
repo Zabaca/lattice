@@ -112,7 +112,7 @@ export function createLatticeServer(options: ServerOptions): LatticeServer {
 	const embedding = (): EmbeddingProvider | { unavailable: string } => {
 		if (provider === undefined) {
 			try {
-				provider = selectProvider(options.env);
+				provider = selectProvider(options.env, undefined, { isolate: true });
 			} catch (error) {
 				provider = {
 					unavailable: error instanceof Error ? error.message : String(error),
@@ -548,6 +548,9 @@ export function createLatticeServer(options: ServerOptions): LatticeServer {
 		server: mcp,
 		close: () => {
 			stopCopies.abort();
+			if (provider !== undefined && "close" in provider) {
+				void provider.close?.();
+			}
 			store.close();
 		},
 	};

@@ -211,6 +211,7 @@ copies the snapshot to another machine as well; see below.
 | `LATTICE_EMBED_MODEL` | Which registered model to use | `nomic-embed-text-v1.5` |
 | `LATTICE_EMBED_DIM` | Stored vector width; only a model trained for truncation may go below its native width | `512` |
 | `LATTICE_MODEL_DIR` | Where model weights are cached | `$LATTICE_HOME/models` |
+| `LATTICE_EMBED_IDLE_SECONDS` | How long a session's server keeps its model process without a question or a write; `0` keeps the model in the server's own process for good | `600` |
 | `LATTICE_OFFLINE` / `HF_HUB_OFFLINE` | Never download; use what is already cached | unset |
 | `LATTICE_HF_MIRROR` | Download the weights from somewhere other than the hub (`HF_ENDPOINT` also works) | unset |
 | `LATTICE_BACKUP_REMOTE` | Where to copy the daily snapshot, as `user@host:folder` (over ssh) | unset |
@@ -279,7 +280,10 @@ Embeddings are produced in-process behind the `EmbeddingProvider` seam
 (`src/embed/provider.ts`). The default `local` provider runs a real ONNX model in
 the process's own memory from weights cached under the Lattice home: no daemon,
 no API key, and no network once the model is there. The model loads only when a
-session first asks or writes, and then takes about 400 MB. `hash` is the
+session first asks or writes, and then takes about 400 MB. In a session's server
+it runs in a child process that stops after 10 minutes without a question or a
+write (`LATTICE_EMBED_IDLE_SECONDS`), so an idle session holds none of it; the
+next question starts it again, which adds about a third of a second. `hash` is the
 deterministic alternative with no model on disk; it is not a semantic model, so
 with it ranking is what keyword search alone would give.
 

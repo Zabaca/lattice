@@ -16,7 +16,7 @@ meaning at once over the notes' passages.
 - **Backend**: SQLite via `bun:sqlite` (embedded, no external dependencies)
 - **Keyword search**: SQLite FTS5 over chunks (`chunks_fts`)
 - **Vector search**: a cosine scan over `chunk_embeddings`: no index extension
-- **Embeddings**: in-process, behind the `EmbeddingProvider` seam in `src/embed/provider.ts`. The default `local` provider runs a real ONNX model in the process's own memory from weights cached under the Lattice home: no daemon, no API key, and no network after the first download. The `hash` provider is the deterministic alternative the test suite uses: 512 dimensions derived from a hash of the text, needing no model on disk.
+- **Embeddings**: in-process, behind the `EmbeddingProvider` seam in `src/embed/provider.ts`. The default `local` provider runs a real ONNX model in the process's own memory from weights cached under the Lattice home: no daemon, no API key, and no network after the first download. A session's server is the exception: it runs the model in a child process of its own (`src/embed/child.ts`, the entry point started with `__embedder`) that stops after `LATTICE_EMBED_IDLE_SECONDS` unused, because the ONNX runtime does not give memory back when a model is released inside a process (measured), and a server lives as long as its session. The `hash` provider is the deterministic alternative the test suite uses: 512 dimensions derived from a hash of the text, needing no model on disk.
 - **Server**: `src/mcp/server.ts`, one per agent session over stdio, all opening the one store
 - **Runtime**: Bun
 
@@ -151,6 +151,7 @@ Environment:
 | `LATTICE_EMBED_MODEL` | Which registered model to run. An unregistered name is an error listing the registered ones. |
 | `LATTICE_EMBED_DIM` | Stored vector width. For `hash` it is simply the width, and the model name carries it (`hash-512`). For `local` it may only go below the model's native width when the model was trained for truncation. |
 | `LATTICE_MODEL_DIR` | Where weights are cached; defaults to `models` under the Lattice home. |
+| `LATTICE_EMBED_IDLE_SECONDS` | How long a server's model process may go without a vector before it is stopped (default 600); the next vector starts another. `0` runs the model in the server's own process for good. Commands that run and exit always embed in process. |
 | `LATTICE_OFFLINE` / `HF_HUB_OFFLINE` | Never download. A model already cached is used; a missing one is an error naming the directory and the files to place there. |
 | `LATTICE_HF_MIRROR` | Where a download comes from, when not the hub (`HF_ENDPOINT` is honoured as a fallback). |
 | `LATTICE_EMBED_FAIL` | Fault injection for tests: `retryable:<substring>` or `permanent:<substring>` makes the hash provider fail on any text containing the substring. |

@@ -34,8 +34,19 @@ const DEFAULT_BASE_DELAY_MS = 500;
 /** The longest a single wait may be, whatever `Retry-After` asks for. */
 const DEFAULT_MAX_DELAY_MS = 10_000;
 const DEFAULT_TIMEOUT_MS = 30_000;
+/** All the requests and waits of one passage call, so a hung endpoint costs this and no more. */
+const DEFAULT_DEADLINE_MS = 30_000;
+/** The same for a question: someone is waiting on the answer, so less, and one retry. */
+const DEFAULT_QUERY_DEADLINE_MS = 12_000;
+const QUERY_ATTEMPTS = 2;
+/** After a call that ran out of tries, calls fail at once for this long instead of waiting out their own. */
+const DEFAULT_DOWN_MS = 30_000;
 /** How much of a server's error text is kept in a message. */
 const BODY_LIMIT = 200;
+/** How much of an error body is read at all. */
+const BODY_READ = 8192;
+/** A key is taken out of a text even when only this much of its start is left. */
+const MIN_KEY_FRAGMENT = 6;
 
 export interface OpenAIOptions {
 	/** Where `/embeddings` hangs from, without a trailing slash. */
@@ -52,7 +63,14 @@ export interface OpenAIOptions {
 	maxAttempts?: number;
 	baseDelayMs?: number;
 	maxDelayMs?: number;
+	/** One request's own limit. */
 	timeoutMs?: number;
+	/** The limit on a whole call to `embed`, across its requests and waits. */
+	deadlineMs?: number;
+	/** The same for `embedQuery`, which also gets one retry at most. */
+	queryDeadlineMs?: number;
+	/** How long a call that ran out of tries makes later calls fail at once. */
+	downMs?: number;
 	/** For tests: how a wait is spent. */
 	sleep?: (ms: number) => Promise<void>;
 }
@@ -62,10 +80,16 @@ export class OpenAIProvider implements EmbeddingProvider {
 	readonly dim: number;
 	readonly source: string;
 	readonly batchSize: number;
-	private readonly options: OpenAIOptions;
+	private readonly options: Omit<OpenAIOptions, "apiKey">;
+	/** Private to the class, so printing the provider cannot show it. */
+	readonly #apiKey: string | undefined;
+	/** Set by a call that ran out of tries: until then later calls fail with the same error. */
+	#down: { until: number; error: EmbeddingError } | undefined;
 
 	constructor(options: OpenAIOptions) {
-		this.options = options;
+		const { apiKey, ...rest } = options;
+		this.#apiKey = apiKey === "" ? undefined : apiKey;
+		this.options = rest;
 		this.model = `${OPENAI_PROVIDER}:${options.modelName}`;
 		this.dim = options.dim;
 		this.source = options.source;
@@ -74,36 +98,85 @@ export class OpenAIProvider implements EmbeddingProvider {
 
 	/** Passages and questions are embedded alike: this API has no such distinction. */
 	embedQuery(texts: string[]): Promise<Float32Array[]> {
-		return this.embed(texts);
+		const { maxAttempts = DEFAULT_ATTEMPTS } = this.options;
+		return this.call(
+			texts,
+			Math.min(maxAttempts, QUERY_ATTEMPTS),
+			this.options.queryDeadlineMs ?? DEFAULT_QUERY_DEADLINE_MS,
+		);
 	}
 
-	async embed(texts: string[]): Promise<Float32Array[]> {
+	embed(texts: string[]): Promise<Float32Array[]> {
+		return this.call(
+			texts,
+			this.options.maxAttempts ?? DEFAULT_ATTEMPTS,
+			this.options.deadlineMs ?? DEFAULT_DEADLINE_MS,
+		);
+	}
+
+	/**
+	 * Every batch of one call, inside one deadline. A call that fails in a way
+	 * that may pass (the endpoint is down or hung) also makes the next ones
+	 * fail at once for a while, so a dead endpoint costs one wait, not one per
+	 * question or per write.
+	 */
+	private async call(
+		texts: string[],
+		attempts: number,
+		deadlineMs: number,
+	): Promise<Float32Array[]> {
+		const now = Date.now();
+		if (this.#down !== undefined && now < this.#down.until) {
+			throw this.#down.error;
+		}
+		const deadline = now + deadlineMs;
 		const vectors: Float32Array[] = [];
-		for (let start = 0; start < texts.length; start += this.batchSize) {
-			vectors.push(
-				...(await this.request(texts.slice(start, start + this.batchSize))),
-			);
+		try {
+			for (let start = 0; start < texts.length; start += this.batchSize) {
+				vectors.push(
+					...(await this.request(
+						texts.slice(start, start + this.batchSize),
+						attempts,
+						deadline,
+					)),
+				);
+			}
+		} catch (error) {
+			if (error instanceof EmbeddingError && error.retryable) {
+				this.#down = {
+					until: Date.now() + (this.options.downMs ?? DEFAULT_DOWN_MS),
+					error,
+				};
+			}
+			throw error;
 		}
 		return vectors;
 	}
 
-	/** One batch, retried while the server says it is busy or failing. */
-	private async request(texts: string[]): Promise<Float32Array[]> {
+	/** One batch, retried while the server says it is busy or failing, until the deadline. */
+	private async request(
+		texts: string[],
+		attempts: number,
+		deadline: number,
+	): Promise<Float32Array[]> {
 		const {
-			maxAttempts = DEFAULT_ATTEMPTS,
 			baseDelayMs = DEFAULT_BASE_DELAY_MS,
 			maxDelayMs = DEFAULT_MAX_DELAY_MS,
 			sleep = (ms: number) => new Promise<void>((done) => setTimeout(done, ms)),
 		} = this.options;
 
 		let last: EmbeddingError | undefined;
-		for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-			const outcome = await this.send(texts);
+		for (let attempt = 1; attempt <= attempts; attempt++) {
+			const remaining = deadline - Date.now();
+			if (remaining <= 0) {
+				break;
+			}
+			const outcome = await this.send(texts, remaining);
 			if (!("retry" in outcome)) {
 				return outcome.vectors;
 			}
 			last = outcome.error;
-			if (!outcome.retry || attempt === maxAttempts) {
+			if (!outcome.retry || attempt === attempts) {
 				break;
 			}
 			const backoff = Math.min(maxDelayMs, baseDelayMs * 2 ** (attempt - 1));
@@ -111,13 +184,25 @@ export class OpenAIProvider implements EmbeddingProvider {
 				outcome.retryAfterMs !== undefined
 					? Math.min(maxDelayMs, outcome.retryAfterMs)
 					: backoff * (0.5 + Math.random() / 2);
+			if (wait >= deadline - Date.now()) {
+				break;
+			}
 			await sleep(wait);
 		}
-		throw last ?? new EmbeddingError("Embedding failed.", true);
+		throw (
+			last ??
+			new EmbeddingError(
+				`The embedding endpoint ${describeEndpoint(this.options.baseUrl)} did not answer in time.`,
+				true,
+			)
+		);
 	}
 
 	/** One request: vectors, or the failure and whether another try may help. */
-	private async send(texts: string[]): Promise<
+	private async send(
+		texts: string[],
+		remainingMs: number,
+	): Promise<
 		| { vectors: Float32Array[] }
 		| {
 				retry: boolean;
@@ -125,12 +210,12 @@ export class OpenAIProvider implements EmbeddingProvider {
 				retryAfterMs?: number;
 		  }
 	> {
-		const {
-			baseUrl,
-			modelName,
-			apiKey,
-			timeoutMs = DEFAULT_TIMEOUT_MS,
-		} = this.options;
+		const { baseUrl, modelName } = this.options;
+		const apiKey = this.#apiKey;
+		const timeoutMs = Math.min(
+			this.options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+			remainingMs,
+		);
 		const where = describeEndpoint(baseUrl);
 		const body: Record<string, unknown> = { model: modelName, input: texts };
 		if (this.options.requestDimensions) {
@@ -156,7 +241,7 @@ export class OpenAIProvider implements EmbeddingProvider {
 		} catch (error) {
 			const reason =
 				error instanceof Error && error.name === "TimeoutError"
-					? `no answer within ${Math.round(timeoutMs / 1000)}s`
+					? `no answer within ${Math.max(1, Math.round(timeoutMs / 1000))}s`
 					: "could not be reached";
 			return {
 				retry: true,
@@ -168,7 +253,7 @@ export class OpenAIProvider implements EmbeddingProvider {
 		}
 
 		if (!response.ok) {
-			const said = this.redact(await errorText(response));
+			const said = await errorText(response, (text) => this.redact(text));
 			const status = response.status;
 			const message = `The embedding endpoint ${where} answered HTTP ${status}${said === "" ? "" : `: ${said}`}`;
 			if (status === 429 || status >= 500 || status === 408) {
@@ -253,16 +338,33 @@ export class OpenAIProvider implements EmbeddingProvider {
 				true,
 			);
 		}
+		// Each item says where it belongs (`index`). A server that gives none is
+		// read in order; one that gives some, repeats one or points outside the
+		// inputs cannot be trusted to say which vector is which text.
+		const indexOf = (item: unknown): unknown =>
+			typeof item === "object" && item !== null
+				? (item as { index?: unknown }).index
+				: undefined;
+		const given = data.filter((item) => indexOf(item) !== undefined).length;
 		const ordered: Array<unknown> = new Array(count);
-		data.forEach((item: unknown, position: number) => {
-			const index =
-				typeof item === "object" &&
-				item !== null &&
-				typeof (item as { index?: unknown }).index === "number"
-					? (item as { index: number }).index
-					: position;
+		const filled = new Set<number>();
+		for (const [position, item] of data.entries()) {
+			const index = given === 0 ? position : indexOf(item);
+			if (
+				typeof index !== "number" ||
+				!Number.isInteger(index) ||
+				index < 0 ||
+				index >= count ||
+				filled.has(index)
+			) {
+				throw new EmbeddingError(
+					`The embedding endpoint ${where} numbered its embeddings in a way that does not match the ${count} input${count === 1 ? "" : "s"}, so none of this reply was kept.`,
+					true,
+				);
+			}
+			filled.add(index);
 			ordered[index] = (item as { embedding?: unknown } | null)?.embedding;
-		});
+		}
 
 		return ordered.map((embedding) => {
 			if (
@@ -297,12 +399,21 @@ export class OpenAIProvider implements EmbeddingProvider {
 		return typeof code === "string" ? ` (${code})` : "";
 	}
 
-	/** Text a server sent back, with the key taken out if it echoed it. */
+	/**
+	 * Text a server sent back, with the key taken out: the whole of it wherever
+	 * it appears, and then any start of it of six characters or more, which is
+	 * what is left when the server (or a cut) ended the text inside the key.
+	 */
 	private redact(text: string): string {
-		const key = this.options.apiKey;
-		return key === undefined || key === ""
-			? text
-			: text.split(key).join("[key]");
+		const key = this.#apiKey;
+		if (key === undefined) {
+			return text;
+		}
+		let clean = text.split(key).join("[key]");
+		for (let length = key.length - 1; length >= MIN_KEY_FRAGMENT; length--) {
+			clean = clean.split(key.slice(0, length)).join("[key]");
+		}
+		return clean;
 	}
 }
 
@@ -318,11 +429,18 @@ function describeEndpoint(baseUrl: string): string {
 	}
 }
 
-/** The start of a server's error answer: its `error.message` when it has one. */
-async function errorText(response: Response): Promise<string> {
+/**
+ * The start of a server's error answer: its `error.message` when it has one.
+ * The key is taken out (`redact`) before the text is cut, never after, so a
+ * key that crosses the cut is not left half showing.
+ */
+async function errorText(
+	response: Response,
+	redact: (text: string) => string,
+): Promise<string> {
 	let text = "";
 	try {
-		text = await response.text();
+		text = redact((await response.text()).slice(0, BODY_READ));
 	} catch {
 		return "";
 	}
@@ -338,7 +456,7 @@ async function errorText(response: Response): Promise<string> {
 	} catch {
 		// Not JSON: the text itself is the best there is.
 	}
-	text = text.replace(/\s+/g, " ").trim();
+	text = redact(text).replace(/\s+/g, " ").trim();
 	return text.length > BODY_LIMIT ? `${text.slice(0, BODY_LIMIT)}...` : text;
 }
 
@@ -390,6 +508,16 @@ export function createOpenAIProvider(
 		);
 	}
 
+	if (
+		env.LATTICE_EMBED_BASE_URL !== undefined &&
+		env.LATTICE_EMBED_BASE_URL.trim() === ""
+	) {
+		// Falling back to the hosted API here would send the key and the notes
+		// to a server the user did not choose.
+		throw new Error(
+			"LATTICE_EMBED_BASE_URL is set but empty. Unset it to use the hosted API, or give the endpoint's address.",
+		);
+	}
 	const baseUrl = parseBaseUrl(env.LATTICE_EMBED_BASE_URL);
 	const apiKey = readKey(env, baseUrl);
 
@@ -465,8 +593,10 @@ function readKey(
 	const key = env[variable]?.trim();
 	if (!key) {
 		throw new Error(
+			// Never the variable's name here: a key pasted into the setting is a
+			// valid-looking name, and this message reaches the agent.
 			named
-				? `${KEY_VARIABLE_SETTING} names ${variable}, which is not set or is empty.`
+				? `${KEY_VARIABLE_SETTING} names a variable that is not set or is empty.`
 				: `The hosted endpoint needs a key: set ${DEFAULT_KEY_VARIABLE}, or name another variable with ${KEY_VARIABLE_SETTING}.`,
 		);
 	}

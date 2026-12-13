@@ -76,6 +76,12 @@ async function attempt(
 ): Promise<Embedded[]> {
 	try {
 		const vectors = await provider.embed(texts);
+		if (vectors.length !== texts.length) {
+			throw new EmbeddingError(
+				`The provider returned ${vectors.length} vectors for ${texts.length} passages.`,
+				true,
+			);
+		}
 		return texts.map((_, i) => ({ vector: vectors[i] }));
 	} catch (error) {
 		return texts.map(() => ({ error }));

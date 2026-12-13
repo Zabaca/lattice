@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { join } from "node:path";
+import { inspect } from "node:util";
 import { runCli } from "../cli/run.js";
 import { openStore } from "../store/open.js";
 import { at, connect, storeHome } from "../store/testing.js";
@@ -433,6 +434,149 @@ describe("the key", () => {
 	});
 });
 
+describe("the key at the edges", () => {
+	test("a key that crosses the cut of a long error is taken out before the cut, so no start of it is left", async () => {
+		for (const lead of [180, 190, 195, 199, 8190]) {
+			const bodies = [
+				`${"x".repeat(lead)}${KEY} and more after it`,
+				JSON.stringify({ error: { message: `${"x".repeat(lead)}${KEY}` } }),
+			];
+			for (const body of bodies) {
+				const fake = fakeServer(() => new Response(body, { status: 400 }));
+				const { provider } = providerOn(fake);
+				const error = await provider.embed(["a"]).catch((e) => e);
+				expect(error).toBeInstanceOf(EmbeddingError);
+				// Not the key, and not any start of it of six characters or more.
+				for (let length = 6; length <= KEY.length; length++) {
+					expect(error.message).not.toContain(KEY.slice(0, length));
+				}
+			}
+		}
+	});
+
+	test("a server that ends its text inside the key leaves no start of it either", async () => {
+		const fake = fakeServer(
+			() => new Response(`Incorrect key: ${KEY.slice(0, 14)}`, { status: 401 }),
+		);
+		const { provider } = providerOn(fake);
+		const error = await provider.embed(["a"]).catch((e) => e);
+		expect(error.message).not.toContain(KEY.slice(0, 8));
+	});
+
+	test("a key pasted into the setting that names its variable is in no message, even when it looks like a name", () => {
+		const fake = fakeServer();
+		const pasted = "sk0123456789abcdefABCDEF";
+		for (const env of [
+			envFor(fake, { LATTICE_EMBED_API_KEY_ENV: pasted }),
+			{ ...envFor(fake, { LATTICE_EMBED_API_KEY_ENV: pasted }), [pasted]: "" },
+		]) {
+			const message = (() => {
+				try {
+					createOpenAIProvider(env);
+				} catch (error) {
+					return (error as Error).message;
+				}
+				return "";
+			})();
+			expect(message).toContain("LATTICE_EMBED_API_KEY_ENV");
+			expect(message).not.toContain(pasted);
+		}
+	});
+
+	test("printing the provider cannot show the key", () => {
+		const fake = fakeServer();
+		const { provider } = providerOn(fake);
+		expect(inspect(provider, { depth: 5, showHidden: true })).not.toContain(
+			KEY,
+		);
+		expect(JSON.stringify(provider)).not.toContain(KEY);
+		expect(String(Object.values(provider))).not.toContain(KEY);
+	});
+});
+
+describe("a reply that numbers its embeddings wrongly", () => {
+	const item = (index: number | undefined, text: string) => ({
+		...(index === undefined ? {} : { index }),
+		embedding: vectorFor(text),
+	});
+
+	test("a repeated, out-of-range or half-missing index is refused as a soft failure", async () => {
+		for (const data of [
+			[item(0, "a"), item(0, "b")],
+			[item(0, "a"), item(2, "b")],
+			[item(0, "a"), item(-1, "b")],
+			[item(0, "a"), item(undefined, "b")],
+			[item(0.5, "a"), item(1, "b")],
+		]) {
+			const fake = fakeServer(() => Response.json({ data }));
+			const error = await providerOn(fake)
+				.provider.embed(["a", "b"])
+				.catch((e) => e);
+			expect(error).toBeInstanceOf(EmbeddingError);
+			expect((error as EmbeddingError).retryable).toBe(true);
+			expect(error.message).toContain("numbered its embeddings");
+		}
+	});
+
+	test("a server that gives no index at all is read in order", async () => {
+		const fake = fakeServer(() =>
+			Response.json({
+				data: [item(undefined, "a"), item(undefined, "b")],
+			}),
+		);
+		const vectors = await providerOn(fake).provider.embed(["a", "b"]);
+		expect(vectors).toHaveLength(2);
+	});
+});
+
+describe("a hung endpoint", () => {
+	test("costs one deadline for the whole call, not one per request", async () => {
+		const fake = fakeServer(async () => {
+			await Bun.sleep(2000);
+			return undefined;
+		});
+		const { provider } = providerOn(fake, {
+			timeoutMs: 5000,
+			deadlineMs: 150,
+			batchSize: 1,
+		});
+		const started = Date.now();
+		const error = await provider.embed(["a", "b", "c"]).catch((e) => e);
+		expect(Date.now() - started).toBeLessThan(1000);
+		expect(error).toBeInstanceOf(EmbeddingError);
+		expect((error as EmbeddingError).retryable).toBe(true);
+		expect(fake.seen).toHaveLength(1);
+	});
+
+	test("a question gets one retry, a write the full set", async () => {
+		const fake = fakeServer(() => new Response("down", { status: 503 }));
+		await providerOn(fake, { downMs: 0 })
+			.provider.embedQuery(["q"])
+			.catch(() => {});
+		expect(fake.seen).toHaveLength(2);
+		await providerOn(fake, { downMs: 0 })
+			.provider.embed(["p"])
+			.catch(() => {});
+		expect(fake.seen).toHaveLength(2 + 4);
+	});
+
+	test("after a call ran out of tries the next ones fail at once, for a while", async () => {
+		const fake = fakeServer(() => new Response("down", { status: 503 }));
+		const { provider } = providerOn(fake, { maxAttempts: 2 });
+		const first = await provider.embed(["a"]).catch((e) => e);
+		const seen = fake.seen.length;
+		const second = await provider.embedQuery(["b"]).catch((e) => e);
+		expect(fake.seen).toHaveLength(seen);
+		expect(second).toBe(first);
+		// A refusal of the input itself says nothing about the endpoint.
+		const picky = fakeServer(() => new Response("no", { status: 400 }));
+		const other = providerOn(picky).provider;
+		await other.embed(["a"]).catch(() => {});
+		await other.embed(["b"]).catch(() => {});
+		expect(picky.seen).toHaveLength(2);
+	});
+});
+
 describe("choosing it", () => {
 	test("LATTICE_EMBED_PROVIDER=openai gives the provider, in this process, even for a server that isolates", () => {
 		const fake = fakeServer();
@@ -469,11 +613,27 @@ describe("choosing it", () => {
 		);
 	});
 
-	test("a named variable that is empty is an error naming it", () => {
+	test("a named variable that is empty is an error that does not repeat its name", () => {
 		const fake = fakeServer();
-		expect(() => selectProvider(envFor(fake, { FAKE_EMBED_KEY: "" }))).toThrow(
-			"FAKE_EMBED_KEY",
-		);
+		const message = (() => {
+			try {
+				selectProvider(envFor(fake, { FAKE_EMBED_KEY: "" }));
+			} catch (error) {
+				return (error as Error).message;
+			}
+			return "";
+		})();
+		expect(message).toContain("is not set or is empty");
+		expect(message).not.toContain("FAKE_EMBED_KEY");
+	});
+
+	test("a base URL that is set but blank is refused, not replaced by the hosted API", () => {
+		const fake = fakeServer();
+		for (const blank of ["", "   "]) {
+			expect(() =>
+				selectProvider(envFor(fake, { LATTICE_EMBED_BASE_URL: blank })),
+			).toThrow("set but empty");
+		}
 	});
 
 	test("a server of one's own needs no key, and is not sent the hosted one", async () => {

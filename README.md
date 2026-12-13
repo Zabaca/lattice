@@ -340,16 +340,23 @@ How it behaves:
   moving a store to a different server.
 - A reply of any other width than `LATTICE_EMBED_DIM` is refused whole and names
   the setting; nothing of it is stored.
-- 429, 5xx and a request that gets no answer in 30 s are retried up to three times
-  with a doubling wait. A refused key or a wrong address is not retried. If the
-  endpoint stays down the write still lands, its passages are found by keyword
+- 429, 5xx and a request that gets no answer in 30 s are retried with a doubling
+  wait (`Retry-After` honoured, up to 10 s), but one call never spends more than
+  30 s in all (12 s and one retry for a question), and after a call ran out of
+  tries the next ones fail at once for 30 s, so a dead endpoint does not slow
+  every question and write. A refused key or a wrong address is not retried. If
+  the endpoint stays down the write still lands, its passages are found by keyword
   only, the reply says so, and `lattice embed` finishes them when it is back.
 - The key is read once from the variable you name and is in no error, log line or
   recorded failure, even if a server echoes it back. A key is never sent over plain
   `http` to another machine, never to a redirect, and the hosted API's key is not
-  sent to an endpoint you pointed elsewhere unless you name it.
-- Passage text leaves your machine for the endpoint you chose; the `local`
-  provider never does that.
+  sent to an endpoint you pointed elsewhere unless you name it. A
+  `LATTICE_EMBED_BASE_URL` that is set but blank is refused rather than read as
+  the hosted API.
+- What leaves your machine for the endpoint you chose: the text of every passage
+  you write, each note's title, description and tags, every question you `recall`
+  or search, and, on `lattice embed --reembed`, the whole store. The `local`
+  provider sends none of it anywhere.
 
 ### Ranking
 

@@ -494,6 +494,105 @@ describe("the key at the edges", () => {
 	});
 });
 
+describe("the key, echoed in another spelling", () => {
+	// Characters that every encoding treats differently: / + =
+	const ODD = "sk-te/st+0123=456789abcdef/NOT+A=REAL/KEY";
+	const unicode = (key: string, upper: boolean) =>
+		[...key]
+			.map((c) => {
+				const hex = c.charCodeAt(0).toString(16).padStart(4, "0");
+				return `\\u${upper ? hex.toUpperCase() : hex}`;
+			})
+			.join("");
+	const b64 = (text: string, filler: number) => btoa("y".repeat(filler) + text);
+
+	/** Each spelling, with a piece of it that no text may still contain. */
+	const spellings: Array<[string, string, string]> = [
+		["the key", ODD, ODD.slice(0, 14)],
+		["JSON escaped slashes", ODD.replaceAll("/", "\\/"), "te\\/st"],
+		["unicode escapes", unicode(ODD, false), unicode(ODD, false).slice(0, 18)],
+		[
+			"unicode escapes, capitals",
+			unicode(ODD, true),
+			unicode(ODD, true).slice(0, 18),
+		],
+		[
+			"URL encoded",
+			encodeURIComponent(ODD),
+			encodeURIComponent(ODD).slice(0, 14),
+		],
+		["base64 of the bare key", b64(ODD, 0), b64(ODD, 0).slice(0, 14)],
+		[
+			"base64 of Bearer and the key",
+			b64(`Bearer ${ODD}`, 0),
+			b64(`Bearer ${ODD}`, 0).slice(0, 14),
+		],
+		[
+			"base64 inside a longer text, one byte in",
+			b64(ODD, 1),
+			b64(ODD, 1).slice(6, 20),
+		],
+		[
+			"base64 inside a longer text, two bytes in",
+			b64(ODD, 2),
+			b64(ODD, 2).slice(6, 20),
+		],
+		[
+			"base64 of Bearer and the key, one byte in",
+			b64(`Bearer ${ODD}`, 1),
+			b64(`Bearer ${ODD}`, 1).slice(6, 20),
+		],
+	];
+	const wrappers: Array<[string, (echo: string, lead: string) => string]> = [
+		["plain text", (echo, lead) => `${lead}${echo} and more after it`],
+		[
+			"error.message",
+			(echo, lead) => JSON.stringify({ error: { message: `${lead}${echo}` } }),
+		],
+		[
+			"a field other than error",
+			(echo, lead) => JSON.stringify({ detail: `${lead}${echo}`, code: 7 }),
+		],
+		[
+			"a nested list",
+			(echo, lead) =>
+				JSON.stringify({ errors: [{ msg: `${lead}${echo}` }], status: "bad" }),
+		],
+	];
+
+	for (const [name, echo, piece] of spellings) {
+		test(`${name} is taken out of the error, at every offset around the cut`, async () => {
+			for (const [, wrap] of wrappers) {
+				for (const lead of [0, 150, 180, 190, 195, 199, 200, 8180]) {
+					const body = wrap(echo, "x".repeat(lead));
+					const fake = fakeServer(() => new Response(body, { status: 400 }));
+					const error = await providerOn(fake, { apiKey: ODD })
+						.provider.embed(["a"])
+						.catch((e) => e);
+					expect(error).toBeInstanceOf(EmbeddingError);
+					expect(error.message).not.toContain(piece);
+					expect(error.message).not.toContain(ODD.slice(0, 8));
+				}
+			}
+		});
+	}
+
+	test("the JSON of another shape is shown with the key out, not as it came", async () => {
+		const fake = fakeServer(
+			() =>
+				new Response(
+					JSON.stringify({ detail: `bad ${ODD.replaceAll("/", "\\/")}` }),
+					{ status: 400 },
+				),
+		);
+		const error = await providerOn(fake, { apiKey: ODD })
+			.provider.embed(["a"])
+			.catch((e) => e);
+		expect(error.message).toContain("[key]");
+		expect(error.message).toContain("detail");
+	});
+});
+
 describe("a reply that numbers its embeddings wrongly", () => {
 	const item = (index: number | undefined, text: string) => ({
 		...(index === undefined ? {} : { index }),
@@ -567,7 +666,11 @@ describe("a hung endpoint", () => {
 		const seen = fake.seen.length;
 		const second = await provider.embedQuery(["b"]).catch((e) => e);
 		expect(fake.seen).toHaveLength(seen);
-		expect(second).toBe(first);
+		expect(second.message).toMatch(
+			/^not sent: the endpoint failed 1 second ago: /,
+		);
+		expect(second.message).toContain(first.message);
+		expect((second as EmbeddingError).retryable).toBe(true);
 		// A refusal of the input itself says nothing about the endpoint.
 		const picky = fakeServer(() => new Response("no", { status: 400 }));
 		const other = providerOn(picky).provider;

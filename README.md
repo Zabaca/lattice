@@ -17,6 +17,12 @@ Lattice does not research. It answers what is known and records what an agent
 tells it; how to find out more (the web, your data, source code) is the calling
 agent's choice.
 
+> **Not released yet.** This README describes Lattice 3, the note store, which is
+> on `main` and not yet on npm. The current npm release is **2.1.0**, Lattice 2,
+> which keeps notes as markdown files: `bun add -g @zabaca/lattice` installs that,
+> and its README is the one on [npm](https://www.npmjs.com/package/@zabaca/lattice).
+> Until 3.0.0 is published, run Lattice 3 [from a checkout](#from-a-checkout).
+
 ---
 
 ## What you need
@@ -28,6 +34,8 @@ agent's choice.
 ---
 
 ## Quick start
+
+Once 3.0.0 is on npm (until then, see [From a checkout](#from-a-checkout)):
 
 ```bash
 bun add -g @zabaca/lattice
@@ -50,6 +58,9 @@ Run the server from the source instead of an installed package with absolute
 paths (an MCP client cannot start a shell function):
 
 ```bash
+git clone https://github.com/Zabaca/lattice.git /path/to/lattice
+cd /path/to/lattice && bun install
+bun run src/main.ts init        # creates ~/.lattice and downloads the embedding model
 claude mcp add --scope user lattice -- /path/to/bun run --no-env-file \
   --config=/path/to/lattice/bunfig.toml /path/to/lattice/src/main.ts mcp
 ```

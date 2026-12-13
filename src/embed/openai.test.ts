@@ -1,0 +1,682 @@
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { join } from "node:path";
+import { runCli } from "../cli/run.js";
+import { openStore } from "../store/open.js";
+import { at, connect, storeHome } from "../store/testing.js";
+import { EmbeddingError } from "./errors.js";
+import { createOpenAIProvider, OpenAIProvider } from "./openai.js";
+import { selectProvider } from "./provider.js";
+
+/**
+ * The OpenAI-compatible provider against a small server of our own: no
+ * network, no real key. The server answers like an embeddings endpoint, in
+ * whatever way a test scripts, and records what it was sent.
+ */
+
+const KEY = "sk-test-0123456789abcdef-NOT-A-REAL-KEY";
+const DIM = 8;
+
+interface Seen {
+	path: string;
+	authorization: string | null;
+	body: { model?: string; input: string[]; dimensions?: number };
+}
+
+type Script = (
+	seen: Seen,
+	count: number,
+) => Response | Promise<Response> | undefined;
+
+interface Fake {
+	url: string;
+	seen: Seen[];
+	script: Script | undefined;
+	stop(): void;
+}
+
+const running: Fake[] = [];
+afterEach(() => {
+	for (const fake of running.splice(0)) {
+		fake.stop();
+	}
+});
+
+/** A vector of `dim` numbers that depends on the text, not unit length. */
+function vectorFor(text: string, dim = DIM): number[] {
+	return Array.from(
+		{ length: dim },
+		(_, i) => ((text.charCodeAt(i % text.length) ?? 1) % 7) + i + 1,
+	);
+}
+
+function ok(inputs: string[], dim = DIM, reverse = false): Response {
+	const data = inputs.map((text, index) => ({
+		object: "embedding",
+		index,
+		embedding: vectorFor(text, dim),
+	}));
+	return Response.json({
+		object: "list",
+		data: reverse ? data.reverse() : data,
+	});
+}
+
+function fakeServer(script?: Script): Fake {
+	const seen: Seen[] = [];
+	const server = Bun.serve({
+		port: 0,
+		hostname: "127.0.0.1",
+		async fetch(request) {
+			const record: Seen = {
+				path: new URL(request.url).pathname,
+				authorization: request.headers.get("authorization"),
+				body: await request.json(),
+			};
+			seen.push(record);
+			return (
+				(await fake.script?.(record, seen.length)) ??
+				(record.path === "/v1/embeddings"
+					? ok(record.body.input)
+					: new Response("not found", { status: 404 }))
+			);
+		},
+	});
+	const fake: Fake = {
+		url: `http://127.0.0.1:${server.port}/v1`,
+		seen,
+		script,
+		stop: () => void server.stop(true),
+	};
+	running.push(fake);
+	return fake;
+}
+
+/** A provider on the fake, with waits that cost nothing and are recorded. */
+function providerOn(
+	fake: Fake,
+	extra: Partial<ConstructorParameters<typeof OpenAIProvider>[0]> = {},
+) {
+	const waits: number[] = [];
+	const provider = new OpenAIProvider({
+		baseUrl: fake.url,
+		modelName: "fake-embed",
+		dim: DIM,
+		apiKey: KEY,
+		source: "test",
+		sleep: async (ms) => {
+			waits.push(ms);
+		},
+		...extra,
+	});
+	return { provider, waits };
+}
+
+function envFor(fake: Fake, extra: Record<string, string> = {}) {
+	return {
+		LATTICE_EMBED_PROVIDER: "openai",
+		LATTICE_EMBED_BASE_URL: fake.url,
+		LATTICE_EMBED_MODEL: "fake-embed",
+		LATTICE_EMBED_DIM: String(DIM),
+		LATTICE_EMBED_API_KEY_ENV: "FAKE_EMBED_KEY",
+		FAKE_EMBED_KEY: KEY,
+		LATTICE_EMBED_RETRY_BASE_MS: "1",
+		...extra,
+	};
+}
+
+const norm = (v: Float32Array) => Math.sqrt(v.reduce((n, x) => n + x * x, 0));
+
+describe("a request", () => {
+	test("posts the inputs to <base>/embeddings with the key and the model, and returns unit vectors in input order", async () => {
+		const fake = fakeServer((seen) => ok(seen.body.input, DIM, true));
+		const { provider } = providerOn(fake);
+
+		const vectors = await provider.embed(["alpha", "beta"]);
+
+		expect(fake.seen).toHaveLength(1);
+		expect(fake.seen[0].path).toBe("/v1/embeddings");
+		expect(fake.seen[0].authorization).toBe(`Bearer ${KEY}`);
+		expect(fake.seen[0].body).toEqual({
+			model: "fake-embed",
+			input: ["alpha", "beta"],
+		});
+		expect(vectors).toHaveLength(2);
+		for (const v of vectors) {
+			expect(v).toHaveLength(DIM);
+			expect(norm(v)).toBeCloseTo(1, 5);
+		}
+		// The server answered in reverse; the indexes put them back.
+		const [first] = vectorFor("alpha");
+		const length = Math.sqrt(vectorFor("alpha").reduce((n, x) => n + x * x, 0));
+		expect(vectors[0][0]).toBeCloseTo(first / length, 5);
+	});
+
+	test("a question is embedded as a passage is: this API has no difference", async () => {
+		const fake = fakeServer();
+		const { provider } = providerOn(fake);
+		const [asked] = await provider.embedQuery(["what"]);
+		const [stored] = await provider.embed(["what"]);
+		expect(Array.from(asked)).toEqual(Array.from(stored));
+	});
+
+	test("dimensions are asked for only when LATTICE_EMBED_REQUEST_DIMENSIONS says so", async () => {
+		const fake = fakeServer();
+		await providerOn(fake).provider.embed(["a"]);
+		await providerOn(fake, { requestDimensions: true }).provider.embed(["a"]);
+		expect(fake.seen[0].body.dimensions).toBeUndefined();
+		expect(fake.seen[1].body.dimensions).toBe(DIM);
+	});
+
+	test("no key, no Authorization header", async () => {
+		const fake = fakeServer();
+		await providerOn(fake, { apiKey: undefined }).provider.embed(["a"]);
+		expect(fake.seen[0].authorization).toBeNull();
+	});
+});
+
+describe("batching", () => {
+	test("many inputs go in requests of the batch size, and come back in order", async () => {
+		const fake = fakeServer();
+		const { provider } = providerOn(fake, { batchSize: 32 });
+		const texts = Array.from({ length: 70 }, (_, i) => `passage ${i}`);
+
+		const vectors = await provider.embed(texts);
+
+		expect(fake.seen.map((s) => s.body.input.length)).toEqual([32, 32, 6]);
+		expect(vectors).toHaveLength(70);
+		const length = (text: string) =>
+			Math.sqrt(vectorFor(text).reduce((n, x) => n + x * x, 0));
+		for (const i of [0, 33, 69]) {
+			expect(vectors[i][0]).toBeCloseTo(
+				vectorFor(texts[i])[0] / length(texts[i]),
+				5,
+			);
+		}
+	});
+
+	test("LATTICE_EMBED_BATCH sets the size", async () => {
+		const fake = fakeServer();
+		const provider = createOpenAIProvider(
+			envFor(fake, { LATTICE_EMBED_BATCH: "2" }),
+		);
+		await provider.embed(["a", "b", "c"]);
+		expect(fake.seen.map((s) => s.body.input.length)).toEqual([2, 1]);
+	});
+});
+
+describe("when the endpoint is busy or failing", () => {
+	test("429 and 5xx are retried with a growing wait, and Retry-After is honoured", async () => {
+		const fake = fakeServer((seen, count) => {
+			if (count === 1) {
+				return new Response("slow down", {
+					status: 429,
+					headers: { "retry-after": "2" },
+				});
+			}
+			if (count === 2) {
+				return new Response("oops", { status: 503 });
+			}
+			if (count === 3) {
+				return new Response("oops", { status: 500 });
+			}
+			return undefined;
+		});
+		const { provider, waits } = providerOn(fake, { baseDelayMs: 100 });
+
+		const [vector] = await provider.embed(["a"]);
+
+		expect(vector).toHaveLength(DIM);
+		expect(fake.seen).toHaveLength(4);
+		expect(waits).toHaveLength(3);
+		expect(waits[0]).toBe(2000);
+		expect(waits[1]).toBeGreaterThanOrEqual(100);
+		expect(waits[1]).toBeLessThanOrEqual(200);
+		expect(waits[2]).toBeGreaterThanOrEqual(200);
+		expect(waits[2]).toBeLessThanOrEqual(400);
+	});
+
+	test("a Retry-After longer than the cap is cut to the cap", async () => {
+		const fake = fakeServer((_, count) =>
+			count === 1
+				? new Response("", { status: 429, headers: { "retry-after": "3600" } })
+				: undefined,
+		);
+		const { provider, waits } = providerOn(fake, { maxDelayMs: 5000 });
+		await provider.embed(["a"]);
+		expect(waits).toEqual([5000]);
+	});
+
+	test("after the last attempt the failure is retryable, so the passage waits for `lattice embed`", async () => {
+		const fake = fakeServer(() => new Response("down", { status: 503 }));
+		const { provider, waits } = providerOn(fake, { maxAttempts: 3 });
+
+		const error = await provider.embed(["a"]).catch((e) => e);
+
+		expect(error).toBeInstanceOf(EmbeddingError);
+		expect((error as EmbeddingError).retryable).toBe(true);
+		expect(error.message).toContain("HTTP 503");
+		expect(fake.seen).toHaveLength(3);
+		expect(waits).toHaveLength(2);
+	});
+
+	test("a request that gets no answer in time is retried like a 5xx", async () => {
+		const fake = fakeServer(async (_, count) => {
+			if (count === 1) {
+				await Bun.sleep(300);
+			}
+			return undefined;
+		});
+		const { provider } = providerOn(fake, { timeoutMs: 50 });
+		const [vector] = await provider.embed(["a"]);
+		expect(vector).toHaveLength(DIM);
+		expect(fake.seen).toHaveLength(2);
+	});
+
+	test("an endpoint that is not there is a retryable failure naming the address, not the key", async () => {
+		const fake = fakeServer();
+		const gone = providerOn(fake, { maxAttempts: 2 });
+		fake.stop();
+
+		const error = await gone.provider.embed(["a"]).catch((e) => e);
+
+		expect(error).toBeInstanceOf(EmbeddingError);
+		expect((error as EmbeddingError).retryable).toBe(true);
+		expect(error.message).toContain("127.0.0.1");
+		expect(error.message).not.toContain(KEY);
+	});
+
+	test("a refusal of the input itself (400) is not retried and is permanent", async () => {
+		const fake = fakeServer(
+			() =>
+				new Response(JSON.stringify({ error: { message: "input too long" } }), {
+					status: 400,
+				}),
+		);
+		const { provider, waits } = providerOn(fake);
+
+		const error = await provider.embed(["a"]).catch((e) => e);
+
+		expect(fake.seen).toHaveLength(1);
+		expect(waits).toEqual([]);
+		expect((error as EmbeddingError).retryable).toBe(false);
+		expect(error.message).toContain("input too long");
+	});
+
+	test("a refused key (401) is not retried, and is not a verdict on the passage", async () => {
+		const fake = fakeServer(() => new Response("no", { status: 401 }));
+		const { provider } = providerOn(fake);
+		const error = await provider.embed(["a"]).catch((e) => e);
+		expect(fake.seen).toHaveLength(1);
+		expect((error as EmbeddingError).retryable).toBe(true);
+		expect(error.message).toContain("LATTICE_EMBED_API_KEY_ENV");
+	});
+
+	test("a redirect is not followed, so the key goes nowhere else", async () => {
+		const other = fakeServer();
+		const fake = fakeServer(
+			() =>
+				new Response("", {
+					status: 307,
+					headers: { location: `${other.url}/embeddings` },
+				}),
+		);
+		const { provider } = providerOn(fake);
+		const error = await provider.embed(["a"]).catch((e) => e);
+		expect(error.message).toContain("HTTP 307");
+		expect(other.seen).toHaveLength(0);
+	});
+});
+
+describe("a reply that does not fit", () => {
+	test("a vector of another width is refused whole, naming the setting", async () => {
+		const fake = fakeServer((seen) => ok(seen.body.input, DIM + 4));
+		const { provider } = providerOn(fake);
+
+		const error = await provider.embed(["a", "b"]).catch((e) => e);
+
+		expect(error).toBeInstanceOf(EmbeddingError);
+		expect(error.message).toContain(`returned ${DIM + 4} dimensions`);
+		expect(error.message).toContain(`LATTICE_EMBED_DIM is ${DIM}`);
+		expect((error as EmbeddingError).retryable).toBe(true);
+		expect(fake.seen).toHaveLength(1);
+	});
+
+	test("the wrong number of embeddings, or none, is refused", async () => {
+		const few = fakeServer((seen) => ok(seen.body.input.slice(1)));
+		expect(
+			await providerOn(few)
+				.provider.embed(["a", "b"])
+				.catch((e) => e.message),
+		).toContain("did not return 2 embeddings");
+		const junk = fakeServer(() =>
+			Response.json({ data: [{ embedding: "x" }] }),
+		);
+		expect(
+			await providerOn(junk)
+				.provider.embed(["a"])
+				.catch((e) => e.message),
+		).toContain("not a list of numbers");
+		const html = fakeServer(() => new Response("<html>", { status: 200 }));
+		expect(
+			await providerOn(html)
+				.provider.embed(["a"])
+				.catch((e) => e.message),
+		).toContain("not JSON");
+	});
+});
+
+describe("the key", () => {
+	test("is in no error, whatever the server echoes back", async () => {
+		const echoing = [
+			new Response(`Incorrect API key provided: ${KEY}.`, { status: 401 }),
+			new Response(JSON.stringify({ error: { message: `bad ${KEY} here` } }), {
+				status: 400,
+			}),
+			new Response(`upstream said ${KEY}`, { status: 502 }),
+		];
+		for (const response of echoing) {
+			const fake = fakeServer(() => response.clone());
+			const { provider } = providerOn(fake, { maxAttempts: 2 });
+			const error = await provider.embed(["a"]).catch((e) => e);
+			expect(error).toBeInstanceOf(EmbeddingError);
+			expect(String(error.message)).not.toContain(KEY);
+			expect(
+				JSON.stringify(error, Object.getOwnPropertyNames(error)),
+			).not.toContain(KEY);
+		}
+	});
+
+	test("is in no log line, on success or failure", async () => {
+		const lines: string[] = [];
+		const spies = (["log", "error", "warn", "info", "debug"] as const).map(
+			(m) =>
+				spyOn(console, m).mockImplementation((...args: unknown[]) => {
+					lines.push(args.map(String).join(" "));
+				}),
+		);
+		const written: string[] = [];
+		const stderr = spyOn(process.stderr, "write").mockImplementation(((
+			chunk: unknown,
+		) => {
+			written.push(String(chunk));
+			return true;
+		}) as typeof process.stderr.write);
+		try {
+			const good = fakeServer();
+			await providerOn(good).provider.embed(["a"]);
+			const bad = fakeServer(() => new Response(KEY, { status: 500 }));
+			await providerOn(bad, { maxAttempts: 2 })
+				.provider.embed(["a"])
+				.catch(() => {});
+		} finally {
+			for (const spy of spies) spy.mockRestore();
+			stderr.mockRestore();
+		}
+		expect([...lines, ...written].join("\n")).not.toContain(KEY);
+	});
+
+	test("is never read from the setting that names its variable", () => {
+		const fake = fakeServer();
+		const pasted = "sk-pasted-key-0123456789";
+		const message = (() => {
+			try {
+				createOpenAIProvider(
+					envFor(fake, { LATTICE_EMBED_API_KEY_ENV: pasted }),
+				);
+			} catch (error) {
+				return (error as Error).message;
+			}
+			return "";
+		})();
+		expect(message).toContain("name of an environment variable");
+		expect(message).not.toContain(pasted);
+	});
+});
+
+describe("choosing it", () => {
+	test("LATTICE_EMBED_PROVIDER=openai gives the provider, in this process, even for a server that isolates", () => {
+		const fake = fakeServer();
+		const provider = selectProvider(envFor(fake), undefined, { isolate: true });
+		expect(provider).toBeInstanceOf(OpenAIProvider);
+		expect(provider.model).toBe("openai:fake-embed");
+		expect(provider.dim).toBe(DIM);
+		expect(provider.batchSize).toBe(32);
+		expect(provider.source).toBe(
+			"LATTICE_EMBED_MODEL and LATTICE_EMBED_DIM and LATTICE_EMBED_BASE_URL",
+		);
+	});
+
+	test("the model and the width have no default and are named when missing", () => {
+		const fake = fakeServer();
+		const { LATTICE_EMBED_MODEL: _m, ...noModel } = envFor(fake);
+		const { LATTICE_EMBED_DIM: _d, ...noDim } = envFor(fake);
+		expect(() => selectProvider(noModel)).toThrow("LATTICE_EMBED_MODEL");
+		expect(() => selectProvider(noDim)).toThrow("LATTICE_EMBED_DIM");
+		expect(() => selectProvider({ ...noDim, LATTICE_EMBED_DIM: "0" })).toThrow(
+			"LATTICE_EMBED_DIM",
+		);
+	});
+
+	test("the hosted API needs a key, and says which variable", () => {
+		const hosted = {
+			LATTICE_EMBED_PROVIDER: "openai",
+			LATTICE_EMBED_MODEL: "text-embedding-3-small",
+			LATTICE_EMBED_DIM: "1536",
+		};
+		expect(() => selectProvider(hosted)).toThrow("OPENAI_API_KEY");
+		expect(selectProvider({ ...hosted, OPENAI_API_KEY: KEY }).model).toBe(
+			"openai:text-embedding-3-small",
+		);
+	});
+
+	test("a named variable that is empty is an error naming it", () => {
+		const fake = fakeServer();
+		expect(() => selectProvider(envFor(fake, { FAKE_EMBED_KEY: "" }))).toThrow(
+			"FAKE_EMBED_KEY",
+		);
+	});
+
+	test("a server of one's own needs no key, and is not sent the hosted one", async () => {
+		const fake = fakeServer();
+		const {
+			LATTICE_EMBED_API_KEY_ENV: _n,
+			FAKE_EMBED_KEY: _k,
+			...local
+		} = envFor(fake);
+		const provider = selectProvider({ ...local, OPENAI_API_KEY: KEY });
+		await provider.embed(["a"]);
+		expect(fake.seen[0].authorization).toBeNull();
+	});
+
+	test("a key is not sent in clear to another machine", () => {
+		expect(() =>
+			selectProvider({
+				LATTICE_EMBED_PROVIDER: "openai",
+				LATTICE_EMBED_BASE_URL: "http://embeddings.example.test/v1",
+				LATTICE_EMBED_MODEL: "m",
+				LATTICE_EMBED_DIM: "8",
+				LATTICE_EMBED_API_KEY_ENV: "K",
+				K: KEY,
+			}),
+		).toThrow("unencrypted");
+	});
+
+	test("an address with credentials in it is refused without repeating them", () => {
+		const url = "https://user:hunter2@embeddings.example.test/v1";
+		const message = (() => {
+			try {
+				selectProvider({
+					LATTICE_EMBED_PROVIDER: "openai",
+					LATTICE_EMBED_BASE_URL: url,
+					LATTICE_EMBED_MODEL: "m",
+					LATTICE_EMBED_DIM: "8",
+				});
+			} catch (error) {
+				return (error as Error).message;
+			}
+			return "";
+		})();
+		expect(message).toContain("username or password");
+		expect(message).not.toContain("hunter2");
+	});
+});
+
+/** The store, end to end, with the provider the environment names. */
+describe("in the store", () => {
+	function database(home: string) {
+		return openStore(join(home, "store.db"));
+	}
+
+	test("a write embeds through the endpoint, and the space is recorded as the model and width", async () => {
+		const fake = fakeServer();
+		const home = await storeHome();
+		const session = await connect(home, { env: envFor(fake) });
+		try {
+			// The fixture store is in the hash space; embed it into this one first.
+			const moved = await runCli({
+				argv: ["embed", "--reembed"],
+				env: { ...envFor(fake), LATTICE_HOME: home },
+			});
+			expect(moved.code).toBe(0);
+			expect(moved.stdout).toContain("openai:fake-embed (8 dimensions)");
+			const afterEmbed = fake.seen.length;
+			// A backlog goes out in batches, not one request a passage.
+			const sent = fake.seen.reduce((n, s) => n + s.body.input.length, 0);
+			expect(fake.seen.length).toBeLessThan(sent);
+
+			const made = await session.call("create_note", {
+				type: "Topic",
+				title: "Pulsars",
+				text: "Pulsars are spinning neutron stars.",
+			});
+			expect(made.isError).toBe(false);
+			expect(made.body.search).toBeUndefined();
+			expect(fake.seen.length).toBeGreaterThan(afterEmbed);
+
+			const db = database(home);
+			const rows = db
+				.query<{ model: string; dim: number }, []>(
+					"SELECT DISTINCT model, dim FROM chunk_embeddings",
+				)
+				.all();
+			db.close();
+			expect(rows).toEqual([{ model: "openai:fake-embed", dim: DIM }]);
+		} finally {
+			await session.close();
+		}
+	});
+
+	test("with the endpoint down a write lands, says keyword only, and `lattice embed` finishes it later", async () => {
+		const fake = fakeServer();
+		const home = await storeHome();
+		const env = envFor(fake);
+		await runCli({
+			argv: ["embed", "--reembed"],
+			env: { ...env, LATTICE_HOME: home },
+		});
+		const session = await connect(home, { env });
+		try {
+			fake.script = () => new Response("down", { status: 503 });
+			const made = await session.call("create_note", {
+				type: "Research",
+				title: "Zirconium Alloys",
+				text: "Zirconium alloys resist corrosion in reactors.",
+			});
+			expect(made.isError).toBe(false);
+			expect(made.body.search).toMatch(
+				/^1 new passages are found by keyword only: embedding failed/,
+			);
+			expect(String(made.body.search)).not.toContain(KEY);
+			const found = await session.call("recall", {
+				question: "zirconium corrosion reactors",
+			});
+			expect(at(found.body, "passages", 0, "note")).toBe(
+				"research/zirconium-alloys",
+			);
+
+			fake.script = undefined;
+			const later = await runCli({
+				argv: ["embed"],
+				env: { ...env, LATTICE_HOME: home },
+			});
+			expect(later.code).toBe(0);
+			expect(later.stdout).toContain("Embedded 1 chunk");
+		} finally {
+			await session.close();
+		}
+	});
+
+	test("a failure recorded for later carries no key either", async () => {
+		const fake = fakeServer(() => new Response(`echo ${KEY}`, { status: 500 }));
+		const home = await storeHome();
+		const result = await runCli({
+			argv: ["embed", "--reembed"],
+			env: { ...envFor(fake), LATTICE_HOME: home },
+		});
+		expect(result.stdout + result.stderr).not.toContain(KEY);
+		const db = database(home);
+		const messages = db
+			.query<{ message: string }, []>(
+				"SELECT message FROM chunk_embed_failures",
+			)
+			.all();
+		db.close();
+		expect(messages.length).toBeGreaterThan(0);
+		expect(messages.map((m) => m.message).join("\n")).not.toContain(KEY);
+		// An outage costs one run of retries, not one per passage.
+		expect(fake.seen.length).toBeLessThan(messages.length + 4);
+	});
+
+	test("a store in another space refuses, and names `lattice embed --reembed`", async () => {
+		const fake = fakeServer();
+		const home = await storeHome();
+		await runCli({
+			argv: ["embed"],
+			env: { LATTICE_EMBED_PROVIDER: "hash", LATTICE_HOME: home },
+		});
+		const result = await runCli({
+			argv: ["embed"],
+			env: { ...envFor(fake), LATTICE_HOME: home },
+		});
+		expect(result.code).toBe(1);
+		expect(result.stderr).toContain("hash-512");
+		expect(result.stderr).toContain("openai:fake-embed");
+		expect(result.stderr).toContain("lattice embed --reembed");
+		expect(fake.seen).toHaveLength(0);
+	});
+
+	test("the same model at another width is another space", async () => {
+		const fake = fakeServer((seen) => ok(seen.body.input, 4));
+		const home = await storeHome();
+		await runCli({
+			argv: ["embed", "--reembed"],
+			env: { ...envFor(fake), LATTICE_EMBED_DIM: "4", LATTICE_HOME: home },
+		});
+		const result = await runCli({
+			argv: ["embed"],
+			env: { ...envFor(fake), LATTICE_HOME: home },
+		});
+		expect(result.code).toBe(1);
+		expect(result.stderr).toContain("(4 dimensions)");
+		expect(result.stderr).toContain("(8 dimensions)");
+		expect(result.stderr).toContain("lattice embed --reembed");
+	});
+
+	test("a wrong-width reply stores nothing", async () => {
+		const fake = fakeServer((seen) => ok(seen.body.input, DIM + 1));
+		const home = await storeHome();
+		const result = await runCli({
+			argv: ["embed", "--reembed"],
+			env: { ...envFor(fake), LATTICE_HOME: home },
+		});
+		expect(result.stdout).toContain("Failed:");
+		const db = database(home);
+		const [{ n }] = db
+			.query<{ n: number }, []>(
+				"SELECT count(*) AS n FROM chunk_embeddings WHERE model = 'openai:fake-embed'",
+			)
+			.all();
+		db.close();
+		expect(n).toBe(0);
+	});
+});

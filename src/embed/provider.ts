@@ -6,7 +6,8 @@
  * model later is one module, not a rewrite.
  *
  * The default provider is `local`: a real model, run in this process, from
- * weights cached under the Lattice home. `hash` is the other one — a vector
+ * weights cached under the Lattice home. `openai` asks an OpenAI-compatible
+ * endpoint instead (`openai.ts`). `hash` is the other one: a vector
  * derived from a hash of the text, not semantic and not meant to be, but
  * reproducible, model-free and network-free, which is what makes the whole
  * pipeline testable.
@@ -21,6 +22,7 @@ import {
 	resolveModelSource,
 } from "./local.js";
 import { resolveModelChoice } from "./models.js";
+import { createOpenAIProvider, OPENAI_PROVIDER } from "./openai.js";
 import { STUB_PROVIDER, stubProviderFromEnv } from "./stub.js";
 
 export { EmbeddingError } from "./errors.js";
@@ -51,6 +53,12 @@ export interface EmbeddingProvider {
 	 * without it.
 	 */
 	readonly source: string;
+	/**
+	 * How many passages one call takes, for a provider where a call costs a
+	 * round trip. Callers hand it that many at a time (`embedGroups`); absent,
+	 * they hand it one.
+	 */
+	readonly batchSize?: number;
 	/** One vector per input, in the same order. Inputs are passages to index. */
 	embed(texts: string[]): Promise<Float32Array[]>;
 	/**
@@ -109,12 +117,16 @@ export function selectProvider(
 		}
 		return createLocalProvider(env, report);
 	}
+	if (name === OPENAI_PROVIDER) {
+		// A request, not a model: nothing to load, so no child process either.
+		return createOpenAIProvider(env);
+	}
 	if (name === STUB_PROVIDER) {
 		return stubProviderFromEnv(env);
 	}
 	if (name !== "hash") {
 		throw new Error(
-			`Unknown embedding provider: ${name}. Known providers: local, hash, ${STUB_PROVIDER}.`,
+			`Unknown embedding provider: ${name}. Known providers: local, hash, ${OPENAI_PROVIDER}, ${STUB_PROVIDER}.`,
 		);
 	}
 	return new HashProvider(

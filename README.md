@@ -207,9 +207,14 @@ copies the snapshot to another machine as well; see below.
 | Variable | Description | Default |
 |----------|-------------|---------|
 | `LATTICE_HOME` | The Lattice home directory | `~/.lattice` |
-| `LATTICE_EMBED_PROVIDER` | `local` (a real model, in-process) or `hash` (deterministic, for tests). An unknown name is an error, never a silent fallback. | `local` |
-| `LATTICE_EMBED_MODEL` | Which registered model to use | `nomic-embed-text-v1.5` |
-| `LATTICE_EMBED_DIM` | Stored vector width; only a model trained for truncation may go below its native width | `512` |
+| `LATTICE_EMBED_PROVIDER` | `local` (a real model, in-process), `openai` (an OpenAI-compatible endpoint, see below) or `hash` (deterministic, for tests). An unknown name is an error, never a silent fallback. | `local` |
+| `LATTICE_EMBED_MODEL` | Which registered model to use; with `openai`, the model name the endpoint knows (required) | `nomic-embed-text-v1.5` |
+| `LATTICE_EMBED_DIM` | Stored vector width; only a model trained for truncation may go below its native width. With `openai`, the width the model returns (required) | `512` |
+| `LATTICE_EMBED_BASE_URL` | `openai` only: where `/embeddings` hangs from | `https://api.openai.com/v1` |
+| `LATTICE_EMBED_API_KEY_ENV` | `openai` only: the *name* of the variable that holds the key, never the key | `OPENAI_API_KEY` for the hosted API, none otherwise |
+| `LATTICE_EMBED_REQUEST_DIMENSIONS` | `openai` only: set to `1` to ask the endpoint for `LATTICE_EMBED_DIM` dimensions (`text-embedding-3-*` accept it; other models refuse) | unset |
+| `LATTICE_EMBED_BATCH` | `openai` only: passages per request | `32` |
+| `LATTICE_EMBED_RETRY_BASE_MS` | `openai` only: the first wait before a retry, doubling after (a `Retry-After` is honoured, up to 10 s) | `500` |
 | `LATTICE_MODEL_DIR` | Where model weights are cached | `$LATTICE_HOME/models` |
 | `LATTICE_EMBED_IDLE_SECONDS` | How long a session's server keeps its model process without a question or a write; `0` keeps the model in the server's own process for good | `600` |
 | `LATTICE_OFFLINE` / `HF_HUB_OFFLINE` | Never download; use what is already cached | unset |
@@ -289,6 +294,62 @@ with it ranking is what keyword search alone would give.
 
 A vector space is a `(model, dim)` pair, and the one the store is in is recorded
 rather than inferred, so two models can never be mixed.
+
+#### Embedding with an OpenAI-compatible endpoint
+
+Instead of the local model, Lattice can ask any server that answers
+`POST <base>/embeddings` the way OpenAI's does. Nothing is downloaded and no model
+process is started; each passage is a request, sent in batches of 32, with the
+key in an `Authorization` header and nowhere else.
+
+The hosted API (the key stays in your environment; Lattice is told only the
+variable's name, and refuses a value that looks like a key):
+
+```bash
+export OPENAI_API_KEY=...            # however you keep it
+export LATTICE_EMBED_PROVIDER=openai
+export LATTICE_EMBED_MODEL=text-embedding-3-small
+export LATTICE_EMBED_DIM=1536        # the model's own width
+# For a narrower stored vector, name it and ask for it:
+#   LATTICE_EMBED_DIM=512 LATTICE_EMBED_REQUEST_DIMENSIONS=1
+```
+
+A server on your own machine, here Ollama's OpenAI-compatible endpoint (it wants
+no key, and none is sent unless you name a variable with `LATTICE_EMBED_API_KEY_ENV`):
+
+```bash
+ollama pull nomic-embed-text
+export LATTICE_EMBED_PROVIDER=openai
+export LATTICE_EMBED_BASE_URL=http://localhost:11434/v1
+export LATTICE_EMBED_MODEL=nomic-embed-text
+export LATTICE_EMBED_DIM=768
+```
+
+LM Studio, llama.cpp's server and vLLM work the same way with their own base URL.
+Put the variables where your agent's MCP entry can see them (its `env` block, or
+your shell), then run `lattice embed --reembed` once to move an existing store to
+the new space.
+
+How it behaves:
+
+- A vector is tied to the model *and* width that made it, recorded as
+  `openai:<model>`. A store embedded with anything else refuses to search or embed
+  under this setting, naming both and pointing at `lattice embed --reembed`, which
+  rebuilds without losing the old vectors until the new ones are complete. Two
+  servers that serve the same model name are not told apart: run `--reembed` after
+  moving a store to a different server.
+- A reply of any other width than `LATTICE_EMBED_DIM` is refused whole and names
+  the setting; nothing of it is stored.
+- 429, 5xx and a request that gets no answer in 30 s are retried up to three times
+  with a doubling wait. A refused key or a wrong address is not retried. If the
+  endpoint stays down the write still lands, its passages are found by keyword
+  only, the reply says so, and `lattice embed` finishes them when it is back.
+- The key is read once from the variable you name and is in no error, log line or
+  recorded failure, even if a server echoes it back. A key is never sent over plain
+  `http` to another machine, never to a redirect, and the hosted API's key is not
+  sent to an endpoint you pointed elsewhere unless you name it.
+- Passage text leaves your machine for the endpoint you chose; the `local`
+  provider never does that.
 
 ### Ranking
 

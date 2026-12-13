@@ -15,6 +15,7 @@
  */
 
 import type { Database } from "bun:sqlite";
+import { embedGroups } from "./groups.js";
 import { EmbeddingError, type EmbeddingProvider, toBlob } from "./provider.js";
 import {
 	readActiveSpace,
@@ -268,42 +269,49 @@ async function embedKind(
 ): Promise<number> {
 	let written = 0;
 
-	for (const target of targets(db, kind, space)) {
-		let vector: Float32Array;
-		try {
-			[vector] = await provider.embed([target.text]);
-		} catch (error) {
-			recordFailure(db, kind, target.id, space, error);
-			report.failed++;
-			continue;
-		}
-
-		const wrote = db.transaction((): boolean => {
-			// A session may have rewritten the passage while it was being embedded
-			// (the store takes writes all the while). A vector made from the old
-			// text must not be filed under what stands there now; the write that
-			// changed it made its own.
-			const now = db
-				.query<{ text: string }, [number]>(
-					`SELECT ${text(kind)} AS text FROM ${kind.table} t WHERE t.id = ?`,
-				)
-				.get(target.id);
-			if (now === null || now.text !== target.text) {
-				return false;
+	const pending = targets(db, kind, space);
+	// A provider that takes several passages a call is handed several; each
+	// passage is still stored, or recorded as failed, on its own.
+	for await (const group of embedGroups(
+		provider,
+		pending.map((target) => target.text),
+	)) {
+		for (const [offset, result] of group.results.entries()) {
+			const target = pending[group.start + offset];
+			if ("error" in result) {
+				recordFailure(db, kind, target.id, space, result.error);
+				report.failed++;
+				continue;
 			}
-			db.query(
-				`INSERT INTO ${kind.embeddings} (${kind.key}, model, dim, vector)
-				VALUES (?, ?, ?, ?)
-				ON CONFLICT(${kind.key}, model, dim) DO UPDATE SET
-					vector = excluded.vector, created_at = datetime('now')`,
-			).run(target.id, space.model, space.dim, toBlob(vector));
-			db.query(
-				`DELETE FROM ${kind.failures} WHERE ${kind.key} = ? AND model = ? AND dim = ?`,
-			).run(target.id, space.model, space.dim);
-			return true;
-		})();
-		if (wrote) {
-			written++;
+			const { vector } = result;
+
+			const wrote = db.transaction((): boolean => {
+				// A session may have rewritten the passage while it was being embedded
+				// (the store takes writes all the while). A vector made from the old
+				// text must not be filed under what stands there now; the write that
+				// changed it made its own.
+				const now = db
+					.query<{ text: string }, [number]>(
+						`SELECT ${text(kind)} AS text FROM ${kind.table} t WHERE t.id = ?`,
+					)
+					.get(target.id);
+				if (now === null || now.text !== target.text) {
+					return false;
+				}
+				db.query(
+					`INSERT INTO ${kind.embeddings} (${kind.key}, model, dim, vector)
+					VALUES (?, ?, ?, ?)
+					ON CONFLICT(${kind.key}, model, dim) DO UPDATE SET
+						vector = excluded.vector, created_at = datetime('now')`,
+				).run(target.id, space.model, space.dim, toBlob(vector));
+				db.query(
+					`DELETE FROM ${kind.failures} WHERE ${kind.key} = ? AND model = ? AND dim = ?`,
+				).run(target.id, space.model, space.dim);
+				return true;
+			})();
+			if (wrote) {
+				written++;
+			}
 		}
 	}
 

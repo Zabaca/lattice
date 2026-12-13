@@ -14,6 +14,7 @@
  */
 
 import type { Database } from "bun:sqlite";
+import { embedGroups } from "../embed/groups.js";
 import type { EmbeddingProvider } from "../embed/provider.js";
 import { toBlob } from "../embed/provider.js";
 import {
@@ -530,18 +531,28 @@ export async function newVectors(
 	}
 	const { provider } = usable;
 
-	for (const [key, item] of wanted) {
-		try {
-			const [vector] = await provider.embed([item.text]);
+	const items = [...wanted.entries()];
+	for await (const group of embedGroups(
+		provider,
+		items.map(([, item]) => item.text),
+	)) {
+		for (const [offset, result] of group.results.entries()) {
+			const [key, item] = items[group.start + offset];
+			if ("error" in result) {
+				failed.push({
+					headingPath: item.headingPath,
+					contentHash: item.hash,
+					error: result.error,
+				});
+				continue;
+			}
 			carry.set(key, [
-				{ model: provider.model, dim: provider.dim, vector: toBlob(vector) },
+				{
+					model: provider.model,
+					dim: provider.dim,
+					vector: toBlob(result.vector),
+				},
 			]);
-		} catch (error) {
-			failed.push({
-				headingPath: item.headingPath,
-				contentHash: item.hash,
-				error,
-			});
 		}
 	}
 	return { carry, failed };

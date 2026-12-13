@@ -16,7 +16,7 @@ meaning at once over the notes' passages.
 - **Backend**: SQLite via `bun:sqlite` (embedded, no external dependencies)
 - **Keyword search**: SQLite FTS5 over chunks (`chunks_fts`)
 - **Vector search**: a cosine scan over `chunk_embeddings`: no index extension
-- **Embeddings**: in-process, behind the `EmbeddingProvider` seam in `src/embed/provider.ts`. The default `local` provider runs a real ONNX model in the process's own memory from weights cached under the Lattice home: no daemon, no API key, and no network after the first download. A session's server is the exception: it runs the model in a child process of its own (`src/embed/child.ts`, the entry point started with `__embedder`) that stops after `LATTICE_EMBED_IDLE_SECONDS` unused, because the ONNX runtime does not give memory back when a model is released inside a process (measured), and a server lives as long as its session. The `hash` provider is the deterministic alternative the test suite uses: 512 dimensions derived from a hash of the text, needing no model on disk.
+- **Embeddings**: in-process, behind the `EmbeddingProvider` seam in `src/embed/provider.ts`. The default `local` provider runs a real ONNX model in the process's own memory from weights cached under the Lattice home: no daemon, no API key, and no network after the first download. A session's server is the exception: it runs the model in a child process of its own (`src/embed/child.ts`, the entry point started with `__embedder`) that stops after `LATTICE_EMBED_IDLE_SECONDS` unused, because the ONNX runtime does not give memory back when a model is released inside a process (measured), and a server lives as long as its session. The `openai` provider (`src/embed/openai.ts`) asks an OpenAI-compatible `POST <base>/embeddings` instead (batched, retried on 429 and 5xx, a reply of the wrong width refused); it is a request, so a session's server never starts a child process for it, and its space is `openai:<model>` at the configured width. The `hash` provider is the deterministic alternative the test suite uses: 512 dimensions derived from a hash of the text, needing no model on disk.
 - **Server**: `src/mcp/server.ts`, one per agent session over stdio, all opening the one store
 - **Runtime**: Bun
 
@@ -147,8 +147,11 @@ Environment:
 | Variable | Meaning |
 |---|---|
 | `LATTICE_HOME` | The Lattice home; default `~/.lattice`. |
-| `LATTICE_EMBED_PROVIDER` | `local` (the default: a real model, in-process) or `hash` (deterministic, no model, what the tests use). An unknown name is an error, never a silent fallback. |
-| `LATTICE_EMBED_MODEL` | Which registered model to run. An unregistered name is an error listing the registered ones. |
+| `LATTICE_EMBED_PROVIDER` | `local` (the default: a real model, in-process), `openai` (an OpenAI-compatible endpoint) or `hash` (deterministic, no model, what the tests use). An unknown name is an error, never a silent fallback. |
+| `LATTICE_EMBED_MODEL` | Which registered model to run. An unregistered name is an error listing the registered ones. With `openai`, the endpoint's own model name, required and not checked against the registry. |
+| `LATTICE_EMBED_BASE_URL` | `openai` only: where `/embeddings` hangs from; default the hosted API. |
+| `LATTICE_EMBED_API_KEY_ENV` | `openai` only: the NAME of the variable that holds the key (never the key; a value that is not a variable name is refused without being repeated). Default `OPENAI_API_KEY` for the hosted API and none for any other endpoint. |
+| `LATTICE_EMBED_REQUEST_DIMENSIONS` / `LATTICE_EMBED_BATCH` / `LATTICE_EMBED_RETRY_BASE_MS` | `openai` only: ask the endpoint for `LATTICE_EMBED_DIM` dimensions; passages per request (32); first retry wait in ms (500). |
 | `LATTICE_EMBED_DIM` | Stored vector width. For `hash` it is simply the width, and the model name carries it (`hash-512`). For `local` it may only go below the model's native width when the model was trained for truncation. |
 | `LATTICE_MODEL_DIR` | Where weights are cached; defaults to `models` under the Lattice home. |
 | `LATTICE_EMBED_IDLE_SECONDS` | How long a server's model process may go without a vector before it is stopped (default 600); the next vector starts another. `0` runs the model in the server's own process for good. Commands that run and exit always embed in process. |

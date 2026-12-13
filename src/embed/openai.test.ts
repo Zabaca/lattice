@@ -943,3 +943,117 @@ describe("in the store", () => {
 		expect(n).toBe(0);
 	});
 });
+
+describe("taking the key out of a text, once the key's spellings are made", () => {
+	/** The algorithm as it was when it rebuilt the fragment list for every text. */
+	const reference = (key: string, text: string): string => {
+		const forms = new Set<string>([key]);
+		const escaped = JSON.stringify(key).slice(1, -1);
+		forms.add(escaped);
+		forms.add(escaped.replaceAll("/", "\\/"));
+		const unicode = [...key]
+			.map((c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`)
+			.join("");
+		forms.add(unicode);
+		forms.add(unicode.replace(/[a-f]/g, (c) => c.toUpperCase()));
+		forms.add(encodeURIComponent(key));
+		forms.add(encodeURI(key));
+		forms.add(encodeURIComponent(key).replace(/%20/g, "+"));
+		for (const secret of [key, `Bearer ${key}`]) {
+			const bytes = new TextEncoder().encode(secret);
+			for (let filler = 0; filler < 3; filler++) {
+				const padded = new Uint8Array(filler + bytes.length);
+				padded.set(bytes, filler);
+				const b64 = btoa(String.fromCharCode(...padded));
+				const standard = b64.slice(
+					Math.ceil((8 * filler) / 6),
+					Math.floor((8 * padded.length) / 6),
+				);
+				forms.add(standard);
+				forms.add(standard.replaceAll("+", "-").replaceAll("/", "_"));
+			}
+		}
+		const ordered = [...forms]
+			.filter((form) => form.length >= 6)
+			.sort((a, b) => b.length - a.length);
+		let clean = text;
+		for (const form of ordered) {
+			clean = clean.split(form).join("[key]");
+		}
+		const fragments = new Set<string>();
+		for (const form of ordered) {
+			for (let length = form.length - 1; length >= 6; length--) {
+				fragments.add(form.slice(0, length));
+			}
+		}
+		for (const fragment of [...fragments].sort((a, b) => b.length - a.length)) {
+			clean = clean.split(fragment).join("[key]");
+		}
+		return clean;
+	};
+
+	const KEYS = [
+		KEY,
+		"sk-te/st+0123=456789abcdef/NOT+A=REAL/KEY",
+		"abcdef",
+		"[key]sk-0123456789",
+		`sk-proj-${"AbCdEfGhIjKlMnOpQrStUvWxYz0123456789".repeat(8)}`,
+	];
+	const redactWith = (key: string, text: string): string =>
+		(
+			new OpenAIProvider({
+				baseUrl: "https://example.test/v1",
+				modelName: "m",
+				dim: 3,
+				apiKey: key,
+				source: "test",
+			}) as unknown as { redact(text: string): string }
+		).redact(text);
+
+	const textsFor = (key: string): string[] => [
+		"",
+		"nothing of the key here",
+		"[key] already there",
+		key,
+		`before ${key} after`,
+		`${key}${key}`,
+		`cut: ${key.slice(0, 20)}`,
+		`cut: ${key.slice(0, 7)} and ${key.slice(0, 6)} and ${key.slice(0, 5)}`,
+		`escaped: ${JSON.stringify(key).slice(1, -1)} url: ${encodeURIComponent(key)}`,
+		`b64: ${btoa(key)} ${btoa(`Bearer ${key}`)} ${btoa(`yy${key}`)}`,
+		`{"error":{"message":"bad key ${key.slice(0, 12)}"}}`,
+		`${"x".repeat(2000)}${key.slice(0, 30)}${"y".repeat(2000)}`,
+		`${"[key]".repeat(50)}${key.slice(5)}`,
+	];
+
+	test("is byte for byte what it was, on keys and texts of every shape", () => {
+		for (const key of KEYS) {
+			for (const text of textsFor(key)) {
+				expect(redactWith(key, text)).toBe(reference(key, text));
+			}
+		}
+	});
+
+	test("takes a 4.6 KB body well under 50 ms, as many times as it is asked", () => {
+		const key = KEYS[4] as string;
+		const provider = new OpenAIProvider({
+			baseUrl: "https://example.test/v1",
+			modelName: "m",
+			dim: 3,
+			apiKey: key,
+			source: "test",
+		}) as unknown as { redact(text: string): string };
+		const plain = "lorem ipsum dolor sit amet ".repeat(170).slice(0, 4600);
+		const echoing = `${`bad request ${key.slice(0, 40)} `.repeat(70)}`.slice(
+			0,
+			4600,
+		);
+		for (const body of [plain, echoing]) {
+			const started = performance.now();
+			for (let i = 0; i < 5; i++) {
+				provider.redact(body);
+			}
+			expect((performance.now() - started) / 5).toBeLessThan(50);
+		}
+	});
+});

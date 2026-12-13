@@ -87,11 +87,22 @@ export class OpenAIProvider implements EmbeddingProvider {
 	#down: { until: number; at: number; error: EmbeddingError } | undefined;
 	/** Every spelling of the key worth taking out of a text, longest first. */
 	readonly #spellings: string[];
+	/**
+	 * Every start of a spelling of six characters or more, longest first, and the
+	 * first six characters they all begin with. The key never changes, so these
+	 * are made once here and not for every text `redact` is given.
+	 */
+	readonly #fragments: string[];
+	readonly #heads: string[];
 
 	constructor(options: OpenAIOptions) {
 		const { apiKey, ...rest } = options;
 		this.#apiKey = apiKey === "" ? undefined : apiKey;
 		this.#spellings = this.#apiKey === undefined ? [] : spellings(this.#apiKey);
+		this.#fragments = fragmentsOf(this.#spellings);
+		this.#heads = [
+			...new Set(this.#fragments.map((f) => f.slice(0, MIN_KEY_FRAGMENT))),
+		];
 		this.options = rest;
 		this.model = `${OPENAI_PROVIDER}:${options.modelName}`;
 		this.dim = options.dim;
@@ -422,14 +433,16 @@ export class OpenAIProvider implements EmbeddingProvider {
 		for (const form of this.#spellings) {
 			clean = clean.split(form).join("[key]");
 		}
-		const fragments = new Set<string>();
-		for (const form of this.#spellings) {
-			for (let length = form.length - 1; length >= MIN_KEY_FRAGMENT; length--) {
-				fragments.add(form.slice(0, length));
-			}
+		// Every fragment begins with one of the heads, so a text with none of them
+		// in it has nothing to take out, and the answer is the same without the
+		// pass over every fragment.
+		if (!this.#heads.some((head) => clean.includes(head))) {
+			return clean;
 		}
-		for (const fragment of [...fragments].sort((a, b) => b.length - a.length)) {
-			clean = clean.split(fragment).join("[key]");
+		for (const fragment of this.#fragments) {
+			if (clean.includes(fragment)) {
+				clean = clean.split(fragment).join("[key]");
+			}
 		}
 		return clean;
 	}
@@ -493,6 +506,17 @@ function spellings(key: string): string[] {
 	return [...forms]
 		.filter((form) => form.length >= MIN_KEY_FRAGMENT)
 		.sort((a, b) => b.length - a.length);
+}
+
+/** Each start of a spelling, from one character short of it down to `MIN_KEY_FRAGMENT`, once each, longest first. */
+function fragmentsOf(forms: string[]): string[] {
+	const fragments = new Set<string>();
+	for (const form of forms) {
+		for (let length = form.length - 1; length >= MIN_KEY_FRAGMENT; length--) {
+			fragments.add(form.slice(0, length));
+		}
+	}
+	return [...fragments].sort((a, b) => b.length - a.length);
 }
 
 /** The endpoint as a person should see it: no credentials, no query string. */

@@ -7,16 +7,22 @@ before it researches (`recall`), and writes back what it learns (`create_note`,
 research and does not decide how an agent should; it records and answers. A CLI
 of the same name exists for people and for tests.
 
-The decision to move from markdown files to a store is ADR 0001 (`docs/adr/`).
-A note is its fields plus an ordered list of sections; search is keyword and
-meaning at once over the notes' passages.
+## Domain docs
+
+Single-context: one `CONTEXT.md` (the glossary) and `docs/adr/` (the decisions,
+indexed in `docs/adr/README.md`) at the repo root. See `docs/agents/domain.md`.
+Terms in this file (note, section, passage, recall, checked, old, stale, link,
+vector space and the rest) mean what `CONTEXT.md` says; use them that way and
+add a term there when you need one it lacks. A change that makes or reverses a
+decision gets an ADR, or amends the one it touches, in the same change. This
+repo is public: nothing in these docs names a real person, company or private host.
 
 ## Architecture
 
 - **Backend**: SQLite via `bun:sqlite` (embedded, no external dependencies)
 - **Keyword search**: SQLite FTS5 over chunks (`chunks_fts`)
-- **Vector search**: a cosine scan over `chunk_embeddings`: no index extension
-- **Embeddings**: in-process, behind the `EmbeddingProvider` seam in `src/embed/provider.ts`. The default `local` provider runs a real ONNX model in the process's own memory from weights cached under the Lattice home: no daemon, no API key, and no network after the first download. A session's server is the exception: it runs the model in a child process of its own (`src/embed/child.ts`, the entry point started with `__embedder`) that stops after `LATTICE_EMBED_IDLE_SECONDS` unused, because the ONNX runtime does not give memory back when a model is released inside a process (measured), and a server lives as long as its session. The `openai` provider (`src/embed/openai.ts`) asks an OpenAI-compatible `POST <base>/embeddings` instead (batched, retried on 429 and 5xx, a reply of the wrong width refused); it is a request, so a session's server never starts a child process for it, and its space is `openai:<model>` at the configured width. The `hash` provider is the deterministic alternative the test suite uses: 512 dimensions derived from a hash of the text, needing no model on disk.
+- **Vector search**: a cosine scan over `chunk_embeddings`: no index extension (ADR 0003)
+- **Embeddings** (ADR 0004): in-process, behind the `EmbeddingProvider` seam in `src/embed/provider.ts`. The default `local` provider runs a real ONNX model in the process's own memory from weights cached under the Lattice home: no daemon, no API key, and no network after the first download. A session's server is the exception: it runs the model in a child process of its own (`src/embed/child.ts`, the entry point started with `__embedder`) that stops after `LATTICE_EMBED_IDLE_SECONDS` unused, because the ONNX runtime does not give memory back when a model is released inside a process (measured; ADR 0005), and a server lives as long as its session. The `openai` provider (`src/embed/openai.ts`) asks an OpenAI-compatible `POST <base>/embeddings` instead (batched, retried on 429 and 5xx, a reply of the wrong width refused); it is a request, so a session's server never starts a child process for it, and its space is `openai:<model>` at the configured width. The `hash` provider is the deterministic alternative the test suite uses: 512 dimensions derived from a hash of the text, needing no model on disk.
 - **Server**: `src/mcp/server.ts`, one per agent session over stdio, all opening the one store
 - **Runtime**: Bun
 
@@ -86,8 +92,8 @@ plus what files had held (a test pins the layout):
   note's checked state is per section.
 - `sections` is the note's text: ordered, each with an id (`s1`, `s2`, ...) given
   once and never reused, its heading and depth, its text, its own version and its
-  `trust` (`unverified`, `machine-confirmed` for checked by an agent,
-  `human-reviewed` for checked by a person). The sections joined in order are the
+  `trust`, which is the section's checked state (`unverified`,
+  `machine-confirmed` for agent, `human-reviewed` for human; ADR 0006). The sections joined in order are the
   note's body exactly. `chunks.section_id` is the section a passage starts in.
 - `changes`, `change_sections` and `change_fields`: every write, with the text or
   value before and after. A section's entry also keeps the version it had and
@@ -131,8 +137,8 @@ also registered.
 A model name is normalised before it is compared or stored, so `nomic-ai/…`,
 `hf.co/…`, a `:latest` tag and a capital letter are all the same model.
 
-A **vector space** is a `(model, dim)` pair, and the space the store is in is
-recorded in `meta.embedding_model` / `meta.embedding_dim`, not inferred from the rows.
+The vector space the store is in is recorded in `meta.embedding_model` /
+`meta.embedding_dim`, not inferred from the rows.
 `embed` and `search` refuse when the configured model is not the one the store
 is in, naming both, the number of chunks affected, where the new name came from,
 and the one command that proceeds: `lattice embed --reembed`. That command
@@ -183,16 +189,13 @@ every text match. `concept_embeddings` plays no part in passage search. In
 `--concepts` mode it is a leg of its own, because there the question is which
 note rather than which passage.
 
-Nothing about a note's age, status or trust changes its score. A note past its
-`stale_after` date and a note from Lattice 1 (`old`) rank by how well they match
-and come back marked `stale` or `old`, so the reader weighs them; an earlier
-version halved their score, and measured on 59 questions it hid every Lattice 1
-note from `recall` (0 of 42 found; 67 to 76% once it was gone). Do not add a
-recency or trust factor without a measurement showing it helps: the tiered
-keyword score and the concept-vector tiebreak that were removed with it had no
-measurable benefit either (the first cost about 20 points of hits).
+Nothing about a note's age, status or checked state changes its score: old and
+stale notes rank by how well they match and come back marked. Do not add a
+recency or trust factor, a reranker, a graph step or a different model without
+a measurement showing it helps; ADR 0002 has what was measured, the question
+set, and what was tried and not turned on.
 
-The top hits are then expanded one hop over `links` (outbound and inbound).
+The top hits are then expanded one hop over `links` (outbound and inbound; ADR 0008).
 Folder siblings are not neighbours. Neighbours are deduplicated against the answers,
 capped by `--expand` (default 3, `--no-expand` disables), and always scored
 below the weakest direct hit.
@@ -235,9 +238,8 @@ rerank degradation are independent: a keyword-only search is still reranked.
 `links` records the edges an author wrote: markdown links and wikilinks in a
 note's text, plus the `sources` entries that name another note (`kind =
 'source'`). Links in fenced code blocks and links to external URLs are not
-edges. A link whose target is not a note keeps its `target_path` with a NULL
-`target_concept_id`: an unresolved link, standing for knowledge not written
-yet; `stats` lists the most wanted. Every write re-resolves the links around the
+edges. An unresolved link keeps its `target_path` with a NULL
+`target_concept_id`. Every write re-resolves the links around the
 note it touched (`resolveLinksAround` in `src/store/derive.ts`), so creating the
 missing note repairs the edge and archiving or renaming one is followed; a link
 resolves through a note's name and the old names it answers to.
@@ -300,6 +302,8 @@ written before the rename, whose person's checks carry a name there, reads the
 same.
 
 ### Snapshots, the copy off the Mac, and export
+
+(Why: ADR 0007.)
 
 `src/store/backup.ts`: the server takes a snapshot (`VACUUM INTO`, one
 consistent read) before the first write of each local day into `backups/`

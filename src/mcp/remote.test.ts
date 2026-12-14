@@ -59,13 +59,13 @@ const SCRIPTS: Record<Mode, string[]> = {
 	works: ["for last; do :; done", 'exec sh -c "$last"'],
 	unreachable: [
 		"cat > /dev/null",
-		'echo "ssh: connect to host ryzen-9 port 22: Connection refused" >&2',
+		'echo "ssh: connect to host backup-host port 22: Connection refused" >&2',
 		"exit 255",
 	],
 	drops: [
 		"for last; do :; done",
 		'head -c 4096 | sh -c "$last"',
-		'echo "Connection to ryzen-9 closed by remote host." >&2',
+		'echo "Connection to backup-host closed by remote host." >&2',
 		"exit 255",
 	],
 	"ends-early": ["for last; do :; done", 'head -c 4096 | sh -c "$last"'],
@@ -94,7 +94,7 @@ function remote(folder?: string): Remote {
 		dir,
 		env: {
 			LATTICE_SSH: script,
-			LATTICE_BACKUP_REMOTE: `uptown@ryzen-9:${dir}`,
+			LATTICE_BACKUP_REMOTE: `user@backup-host:${dir}`,
 		},
 		calls: () =>
 			existsSync(log)
@@ -149,7 +149,7 @@ describe("the daily copy off the Mac", () => {
 			statSync(join(home, "backups", today)).size,
 		);
 		expect((await call("stats")).body.remote_copy).toMatchObject({
-			target: `uptown@ryzen-9:${away.dir}`,
+			target: `user@backup-host:${away.dir}`,
 			error: null,
 		});
 		// Nothing half-sent is left beside it.
@@ -271,7 +271,7 @@ describe("the daily copy off the Mac", () => {
 		const away = remote();
 		const { call } = await session(await storeHome(), {
 			LATTICE_SSH: away.env.LATTICE_SSH,
-			LATTICE_BACKUP_REMOTE: "ryzen-9",
+			LATTICE_BACKUP_REMOTE: "backup-host",
 		});
 
 		const written = await call("append", {
@@ -297,14 +297,14 @@ describe("lattice backup and the copy off the Mac", () => {
 		expect(result.code).toBe(0);
 		expect(result.stdout).toContain("Snapshot written:");
 		expect(result.stdout).toContain(
-			`Copied to uptown@ryzen-9:${away.dir}/store-`,
+			`Copied to user@backup-host:${away.dir}/store-`,
 		);
 		const [local] = readdirSync(join(home, "backups")).filter((n) =>
 			n.startsWith("store-"),
 		);
 		expect(readdirSync(away.dir)).toEqual([local]);
 		const status = await cli(home, ["status"], away.env);
-		expect(status.stdout).toContain(`to uptown@ryzen-9:${away.dir}`);
+		expect(status.stdout).toContain(`to user@backup-host:${away.dir}`);
 	});
 
 	test("takes the place from the command line when the environment names none", async () => {
@@ -361,7 +361,7 @@ describe("lattice backup and the copy off the Mac", () => {
 
 		expect(result.code).toBe(0);
 		expect(result.stdout).toContain(
-			`Copied to uptown@ryzen-9:${away.dir}/store-`,
+			`Copied to user@backup-host:${away.dir}/store-`,
 		);
 		expect(away.calls()).toBe(1);
 	});

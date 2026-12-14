@@ -58,7 +58,7 @@ export function parseRemote(spec: string): RemoteTarget {
 	const colon = spec.indexOf(":");
 	const host = colon === -1 ? "" : spec.slice(0, colon).trim();
 	const dir = colon === -1 ? "" : spec.slice(colon + 1).trim();
-	const example = "for example uptown@ryzen-9:lattice-backups";
+	const example = "for example user@backup-host:lattice-backups";
 	if (host === "" || dir === "") {
 		throw new Error(
 			`${REMOTE_ENV} must look like host:folder (${example}), got: ${spec}`,

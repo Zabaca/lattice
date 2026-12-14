@@ -2,17 +2,16 @@
  * Hybrid search over chunks.
  *
  * Two legs run over the same filtered candidate set. The keyword leg is the
- * full-text index over chunk headings and bodies plus the concept titles,
- * which are frontmatter and so are not in the full-text index at all; it is
- * tiered on purpose — a title hit beats a heading hit beats a body hit,
- * whatever the corpus statistics say. The semantic leg is a cosine scan over
- * the stored chunk vectors. Neither leg's scores are comparable with the
- * other's, so the two are fused by rank rather than by value, and a passage
- * either leg ranked highly survives.
+ * full-text index over chunk headings and bodies, ranked by BM25, with the
+ * notes whose title matches but whose text does not coming after them (titles
+ * are frontmatter and so are not in the full-text index at all). The semantic
+ * leg is a cosine scan over the stored chunk vectors. Neither leg's scores
+ * are comparable with the other's, so the two are fused by rank rather than
+ * by value, and a passage either leg ranked highly survives.
  *
- * The concept's own vector is then allowed to break ties between passages and
- * nothing more — it says which document is about the question, which is a
- * weaker claim than which passage answers it.
+ * Nothing else moves a passage: not how old its note is, not who wrote it.
+ * Those are reported with the answer for the reader to weigh, never taken off
+ * its score.
  *
  * Results are grouped so no single long document can fill the page. A
  * configured reranker then reads the top of that list against the query and
@@ -23,7 +22,7 @@ import type { Database } from "bun:sqlite";
 import type { Reranker } from "../rerank/provider.js";
 import { expand } from "./expand.js";
 import { conceptFilters, type SearchFilters } from "./filters.js";
-import { reciprocalRankFusion, tiebreakEpsilon } from "./fuse.js";
+import { reciprocalRankFusion } from "./fuse.js";
 import {
 	buildMatchExpression,
 	extractTerms,
@@ -52,18 +51,6 @@ export type { SearchFilters } from "./filters.js";
 export type { RerankInfo } from "./rerank.js";
 export type { SearchChunk, SearchHit } from "./rows.js";
 
-/**
- * Score tiers for the keyword leg. The gaps are what make the ordering a
- * property of the scorer: a full body match plus the largest possible tiebreak
- * still sits below one heading match, and the same again below one title match.
- */
-const TITLE_WEIGHT = 100;
-const HEADING_WEIGHT = 10;
-const BODY_WEIGHT = 1;
-/** BM25's share, squashed into [0, 1) so it can only ever break a tie within a tier. */
-const RELEVANCE_WEIGHT = 0.9;
-/** What is left of a concept's score once it is past its staleness date. */
-const STALE_FACTOR = 0.5;
 /** BM25 column weights, in the order `chunks_fts` declares: heading_path, content. */
 const BM25_HEADING = 5;
 const BM25_CONTENT = 1;
@@ -144,7 +131,10 @@ export async function search(
 		};
 	}
 
-	const scored = fuse(db, rows, keyword, vector, semantic.input, options);
+	const scored = reciprocalRankFusion([
+		keyword.ranking,
+		vector.map((candidate) => candidate.chunkId),
+	]);
 	const candidates = group(rows, scored, options);
 	const { ordered, rerank, rerankReason } = await rerankStage(
 		options.reranker,
@@ -200,13 +190,15 @@ export async function searchConcepts(
 	const semantic = usableSemantic(db, options);
 	const keyword = keywordLeg(db, terms, options);
 
-	const bestPassage = new Map<number, number>();
-	for (const row of keyword.rows) {
-		const score = keyword.scores.get(row.chunk_id) ?? 0;
-		if (score > (bestPassage.get(row.concept_id) ?? Number.NEGATIVE_INFINITY)) {
-			bestPassage.set(row.concept_id, score);
-		}
-	}
+	// A document stands where its best passage stands.
+	const conceptOfChunk = new Map(
+		keyword.rows.map((row) => [row.chunk_id, row.concept_id]),
+	);
+	const keywordRanking = [
+		...new Set(
+			keyword.ranking.map((chunkId) => conceptOfChunk.get(chunkId) as number),
+		),
+	];
 
 	const similarities =
 		semantic.input === undefined
@@ -214,7 +206,7 @@ export async function searchConcepts(
 			: conceptSimilarities(db, semantic.input, options);
 
 	const fused = reciprocalRankFusion([
-		byDescendingScore(bestPassage),
+		keywordRanking,
 		byDescendingScore(similarities),
 	]);
 
@@ -225,7 +217,6 @@ export async function searchConcepts(
 		if (row === undefined) {
 			continue;
 		}
-		const stale = isStale(row.stale_after, options.asOf);
 		direct.push({
 			conceptId,
 			// A document, to the reranker, is what it calls itself, what it
@@ -239,8 +230,8 @@ export async function searchConcepts(
 				status: row.status,
 				trust: row.trust,
 				staleAfter: row.stale_after,
-				stale,
-				score: stale ? fusedScore * STALE_FACTOR : fusedScore,
+				stale: isStale(row.stale_after, options.asOf),
+				score: fusedScore,
 				chunks: [],
 			},
 		});
@@ -356,10 +347,8 @@ function usableSemantic(
 interface KeywordLeg {
 	rows: CandidateRow[];
 	mode?: MatchMode;
-	/** Chunk ids best first, by the tiered keyword score. */
+	/** Chunk ids best first: BM25 matches, then notes only their title matched. */
 	ranking: number[];
-	/** The tiered score of each chunk, so grouping can keep the stale penalty. */
-	scores: Map<number, number>;
 }
 
 /**
@@ -374,7 +363,7 @@ function keywordLeg(
 	options: SearchOptions,
 ): KeywordLeg {
 	if (terms.length === 0) {
-		return { rows: [], ranking: [], scores: new Map() };
+		return { rows: [], ranking: [] };
 	}
 
 	for (const mode of ["all", "any"] as const) {
@@ -387,33 +376,38 @@ function keywordLeg(
 		}
 
 		const seen = new Set<number>();
-		const scores = new Map<number, number>();
 		const unique: CandidateRow[] = [];
 		for (const row of rows) {
-			if (seen.has(row.chunk_id)) {
-				continue;
+			if (!seen.has(row.chunk_id)) {
+				seen.add(row.chunk_id);
+				unique.push(row);
 			}
-			seen.add(row.chunk_id);
-			const score = scoreChunk(
-				row,
-				terms,
-				isStale(row.stale_after, options.asOf),
-			);
-			if (score <= 0) {
-				continue;
-			}
-			scores.set(row.chunk_id, score);
-			unique.push(row);
 		}
 
-		const ranking = [...scores.entries()]
-			.sort((a, b) => b[1] - a[1] || a[0] - b[0])
-			.map(([chunkId]) => chunkId);
+		// BM25 is negative, and more negative means a better match. A row with
+		// no BM25 came from the title alone.
+		const text = unique
+			.filter((row) => row.bm !== null)
+			.sort(
+				(a, b) =>
+					(a.bm as number) - (b.bm as number) || a.chunk_id - b.chunk_id,
+			);
+		const titled = unique
+			.filter((row) => row.bm === null)
+			.map((row) => ({ row, coverage: termCoverage(terms, row.title) }))
+			.sort(
+				(a, b) => b.coverage - a.coverage || a.row.chunk_id - b.row.chunk_id,
+			)
+			.map(({ row }) => row);
 
-		return { rows: unique, mode, ranking, scores };
+		return {
+			rows: unique,
+			mode,
+			ranking: [...text, ...titled].map((row) => row.chunk_id),
+		};
 	}
 
-	return { rows: [], ranking: [], scores: new Map() };
+	return { rows: [], ranking: [] };
 }
 
 /**
@@ -441,49 +435,6 @@ function collectRows(
 	}
 
 	return rows;
-}
-
-/**
- * One score per passage: the rank fusion of the two legs, demoted if the
- * concept is stale, nudged by the concept's own vector to settle ties.
- */
-function fuse(
-	db: Database,
-	rows: Map<number, CandidateRow>,
-	keyword: KeywordLeg,
-	vector: { chunkId: number }[],
-	semantic: SemanticInput | undefined,
-	options: SearchOptions,
-): Map<number, number> {
-	const fused = reciprocalRankFusion([
-		keyword.ranking,
-		vector.map((candidate) => candidate.chunkId),
-	]);
-
-	const stalePenalty = new Map<number, number>();
-	for (const [chunkId, score] of fused) {
-		const row = rows.get(chunkId);
-		const stale = row !== undefined && isStale(row.stale_after, options.asOf);
-		stalePenalty.set(chunkId, stale ? score * STALE_FACTOR : score);
-	}
-
-	if (semantic === undefined) {
-		return stalePenalty;
-	}
-
-	// The concept vector is a tiebreak and nothing else: the nudge is sized so
-	// it can close a gap of zero and never cross a gap that is not.
-	const epsilon = tiebreakEpsilon(stalePenalty.values());
-	const similarities = conceptSimilarities(db, semantic, options);
-
-	const settled = new Map<number, number>();
-	for (const [chunkId, score] of stalePenalty) {
-		const row = rows.get(chunkId);
-		const similarity =
-			row === undefined ? 0 : (similarities.get(row.concept_id) ?? 0);
-		settled.set(chunkId, score + epsilon * Math.max(similarity, 0));
-	}
-	return settled;
 }
 
 function fullTextCandidates(
@@ -647,25 +598,4 @@ function group(
 
 function byScoreThenOrdinal(a: SearchChunk, b: SearchChunk): number {
 	return b.score - a.score || a.ordinal - b.ordinal;
-}
-
-/**
- * Where a passage matched decides its tier; BM25 only orders passages within
- * one. A stale concept keeps its tier but loses half its score, so it falls
- * behind an otherwise equal fresh one without disappearing.
- */
-function scoreChunk(
-	row: CandidateRow,
-	terms: string[],
-	stale: boolean,
-): number {
-	// BM25 is negative, and more negative means a better match.
-	const relevance = row.bm === null ? 0 : -row.bm;
-	const score =
-		TITLE_WEIGHT * termCoverage(terms, row.title) +
-		HEADING_WEIGHT * termCoverage(terms, row.heading_path) +
-		BODY_WEIGHT * termCoverage(terms, row.content) +
-		RELEVANCE_WEIGHT * (relevance / (1 + relevance));
-
-	return stale ? score * STALE_FACTOR : score;
 }

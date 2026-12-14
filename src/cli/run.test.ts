@@ -652,35 +652,14 @@ describe("hybrid search", () => {
 		expect(both.hits.map((hit) => hit.path)).toContain("note/cooling.md");
 	});
 
-	test("the concept vector decides between results the legs tied", async () => {
-		const home = await hybridHome();
-
-		// Each half of this query is answered by exactly one leg, and each leg
-		// puts its answer first, so the fusion hands both documents the same
-		// score. Left tied, they would come back in path order — `note/` before
-		// `note/`. Only `note/cooling.md` names a vector group in its
-		// title and description, which is what a concept vector is built from.
-		const { code, hits } = await search(
-			home,
-			["XJ_4471 whisper mode", "--no-expand"],
-			HYBRID_ENV,
-		);
-
-		expect(code).toBe(0);
-		expect(hits.map((hit) => hit.path)).toEqual([
-			"note/cooling.md",
-			"note/serial.md",
-		]);
-	});
-
 	test("the concept vector never introduces a result of its own", async () => {
 		const home = await hybridHome();
 
 		// `note/acoustics.md` says "whisper mode" only in its frontmatter
 		// description, which is what a concept vector is built from — so its
 		// CONCEPT vector is as near the query as it can be, while neither of
-		// its passages matches either leg. A third ranked list would surface
-		// it; a tiebreak cannot.
+		// its passages matches either leg. Passage search never reads the
+		// concept vector, so it does not surface.
 		const source = readFileSync(
 			join(home, "docs", "note", "acoustics.md"),
 			"utf8",
@@ -1137,7 +1116,7 @@ describe("lattice search", () => {
 		expect(hits).toEqual([]);
 	});
 
-	test("a title hit outranks a heading hit, which outranks a body hit", async () => {
+	test("a heading hit outranks a body hit, and a note only its title matches comes after both", async () => {
 		const home = await searchableHome();
 
 		const { code, hits } = await search(home, ["sentinel", "--no-expand"]);
@@ -1145,11 +1124,12 @@ describe("lattice search", () => {
 		expect(code).toBe(0);
 		// `gauge/title-match.md` writes "sentinel" only in its frontmatter title,
 		// `gauge/heading-match.md` only in its heading, `gauge/body-match.md`
-		// only in a paragraph.
+		// only in a paragraph. The title is not in the full-text index, so a
+		// note found by it alone ranks after every passage that matches in text.
 		expect(hits.map((hit) => hit.path)).toEqual([
-			"gauge/title-match.md",
 			"gauge/heading-match.md",
 			"gauge/body-match.md",
+			"gauge/title-match.md",
 		]);
 	});
 
@@ -1258,7 +1238,7 @@ describe("lattice search", () => {
 		).toEqual(["bigquery-table/orders.md"]);
 	});
 
-	test("ranks a concept past its staleness date below an equal fresh one", async () => {
+	test("a concept past its staleness date is marked stale and ranks as if it were fresh", async () => {
 		const home = await searchableHome();
 
 		// The two widget fixtures are identical but for their `stale_after`:
@@ -1270,15 +1250,9 @@ describe("lattice search", () => {
 			"--no-expand",
 		]);
 
-		expect(hits.map((hit) => hit.path)).toEqual([
-			"gauge/fresh-widget.md",
-			"gauge/stale-widget.md",
-		]);
 		expect(hits.map((hit) => hit.stale)).toEqual([false, true]);
-		expect(hits[0].score).toBeGreaterThan(hits[1].score);
-
-		// Judged from before both dates, neither is stale and the tie is broken
-		// by path rather than by a penalty.
+		// Judged from before both dates, neither is stale, and nothing about the
+		// scores or their order has changed.
 		const early = await search(home, [
 			"widget",
 			"--as-of",
@@ -1286,6 +1260,12 @@ describe("lattice search", () => {
 			"--no-expand",
 		]);
 		expect(early.hits.map((hit) => hit.stale)).toEqual([false, false]);
+		expect(early.hits.map((hit) => hit.path)).toEqual(
+			hits.map((hit) => hit.path),
+		);
+		expect(early.hits.map((hit) => hit.score)).toEqual(
+			hits.map((hit) => hit.score),
+		);
 	});
 
 	test("refuses an --as-of that is not a date", async () => {

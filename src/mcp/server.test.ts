@@ -376,7 +376,7 @@ describe("two servers on one store", () => {
 });
 
 describe("old notes from Lattice 1", () => {
-	test("a note on the same subject written today ranks above the old one, and the old one says it is old", async () => {
+	test("an old note ranks by how well it matches, not by its age, and says it is old", async () => {
 		const home = await storeHome({ library: true });
 		const { call } = await session(home);
 
@@ -395,7 +395,8 @@ describe("old notes from Lattice 1", () => {
 		const old = notes.findIndex((n) => n.note === "v1/jev/reranking");
 		expect(today).toBeGreaterThanOrEqual(0);
 		expect(old).toBeGreaterThanOrEqual(0);
-		expect(today).toBeLessThan(old);
+		// The old note's own sentence is the closer match; being old costs it nothing.
+		expect(old).toBeLessThan(today);
 		expect(notes[old].old).toBe(true);
 		expect(notes[old].stale).toBeUndefined();
 		expect(notes[today].old).toBeUndefined();

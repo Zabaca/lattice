@@ -361,10 +361,11 @@ How it behaves:
 ### Ranking
 
 The keyword leg and the semantic leg run over one filtered candidate set and
-are fused with reciprocal rank fusion, because a BM25 tier and a cosine are not
+are fused with reciprocal rank fusion, because a BM25 score and a cosine are not
 comparable quantities. A similarity below the floor never enters the fusion.
-Notes marked old (imported from Lattice 1) and notes past their stale-after date
-have their score halved, so newer research outranks them.
+Nothing about a note's age changes its rank: notes marked old (imported from
+Lattice 1) and notes past their stale-after date rank by how well they match,
+and come back marked old or stale for the reader to weigh.
 
 </details>
 

@@ -1,8 +1,8 @@
-# Two more recipients, added 2026-12-07 so that deleting the Mac's keys cannot lock James out:
-#   age18z7vej...  `james`, a people-only Key Broker key at keys.zabaca.com. Only James's Cloudflare Access
-#                   sign-in reaches it; no CI rule admits it.
-#   age1mxyp0s...  Home's offline key (2026-12-06); its private half is in James's keepass. The way in when
-#                   the broker cannot answer.
+# Two more recipients, added 2026-12-07 so that deleting the Mac's keys cannot lock the owner out:
+#   age18z7vej...  a people-only Key Broker key. Only the owner's Cloudflare Access sign-in reaches it;
+#                   no CI rule admits it.
+#   age1mxyp0s...  an offline key (2026-12-06); its private half is in the owner's password store. The
+#                   way in when the broker cannot answer.
 #
 creation_rules:
   - path_regex: secrets\.ya?ml$

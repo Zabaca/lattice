@@ -515,7 +515,7 @@ export function createLatticeServer(options: ServerOptions): LatticeServer {
 		(args) => write((ctx) => confirmSections(ctx, args)),
 		false,
 		// A check meant as a person's must never land as an agent's because a
-		// field was misnamed (an older client's `james_said`, say).
+		// field was misnamed (an older client's `owner_said`, say).
 		"A person's words go in human_said; leave it out to confirm as an agent. Nothing was checked.",
 	);
 

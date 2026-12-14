@@ -1865,11 +1865,11 @@ describe("confirm checks what was read", () => {
 		const result = await call("confirm", {
 			note: "research/exa-limits",
 			sections: v1("s1"),
-			james_said: "Yes, that is right.",
+			owner_said: "Yes, that is right.",
 		});
 
 		expect(result.isError).toBe(true);
-		expect(result.body.refused).toBe("confirm does not take james_said.");
+		expect(result.body.refused).toBe("confirm does not take owner_said.");
 		expect(String(result.body.next)).toContain("human_said");
 		expect(outlineOf(await read(call, "research/exa-limits"))[0][2]).toBe(
 			"unchecked",

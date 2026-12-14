@@ -10,7 +10,7 @@
  * - **Lattice 1's library** (`archive/v1`): every `.md` under its `docs/` and
  *   `lost/`, `index.md` included, becomes a note named `v1/` plus its path.
  *   They have no type, so they get `Lattice 1`. Each is marked old (a tag, and
- *   a stale-after date in the past, which search already demotes), and a stub
+ *   a stale-after date in the past, which search reports and does not demote), and a stub
  *   whose text is gone is marked `full-text-lost`. The two generated title
  *   lists at the top of the library are kept but archived, so they do not crowd
  *   answers.
@@ -57,7 +57,7 @@ export const OLD_PREFIX = "v1/";
 /**
  * When Lattice 1's text was last built (its site, 2026-02-22) and when it last
  * indexed a stub (2026-08-05). A note is stale once this date is behind it,
- * which every one is, and search halves the score of a stale note.
+ * which every one is; search reports a stale note as old and does not demote it.
  */
 const OLD_STALE_AFTER = "2026-02-22";
 const LOST_STALE_AFTER = "2026-08-05";

@@ -1,7 +1,7 @@
 /**
  * Where a second opinion on the shortlist comes from.
  *
- * The fused ranking is built from cheap signals — term tiers and a cosine —
+ * The fused ranking is built from cheap signals (BM25 and a cosine),
  * and a reranker is the one stage allowed to read the query and each
  * candidate together and say how well the passage actually answers. It is
  * off unless the environment names one, so with nothing set there is no

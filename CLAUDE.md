@@ -167,7 +167,7 @@ Environment:
 `lattice search` and the `recall` tool run two legs over one filtered candidate
 set (the FTS5 keyword index over chunks, and a cosine scan over
 `chunk_embeddings`) and fuse their rankings with reciprocal rank fusion,
-because a tier score and a cosine are not comparable quantities. A similarity
+because a BM25 score and a cosine are not comparable quantities. A similarity
 below `SIMILARITY_FLOOR` (0.25) is noise and never enters the fusion, which is
 why the non-semantic `hash` provider leaves passage ranking exactly as keyword
 search left it. `recall` (`src/store/recall.ts`) adds the store's marks to each
@@ -176,10 +176,21 @@ the note is old or archived, and how search ran. The `lattice search` command
 prints the engine's own hits, which carry no checked mark (a note has none of
 its own; ask `recall`, or `read_note`, for the sections' marks).
 
-`concept_embeddings` is a tiebreak in passage search and nothing more: the
-nudge is sized against the smallest gap between two distinct fused scores, so
-it can close a tie and can never cross one. In `--concepts` mode it is a leg of
-its own, because there the question is which note rather than which passage.
+The keyword leg is BM25 over the passages' headings and text (a heading
+counts five times a body word), best first; a note whose title matches but whose
+text does not (titles are frontmatter, outside the full-text index) comes after
+every text match. `concept_embeddings` plays no part in passage search. In
+`--concepts` mode it is a leg of its own, because there the question is which
+note rather than which passage.
+
+Nothing about a note's age, status or trust changes its score. A note past its
+`stale_after` date and a note from Lattice 1 (`old`) rank by how well they match
+and come back marked `stale` or `old`, so the reader weighs them; an earlier
+version halved their score, and measured on 59 questions it hid every Lattice 1
+note from `recall` (0 of 42 found; 67 to 76% once it was gone). Do not add a
+recency or trust factor without a measurement showing it helps: the tiered
+keyword score and the concept-vector tiebreak that were removed with it had no
+measurable benefit either (the first cost about 20 points of hits).
 
 The top hits are then expanded one hop over `links` (outbound and inbound).
 Folder siblings are not neighbours. Neighbours are deduplicated against the answers,
@@ -353,9 +364,9 @@ for every question. It reads two sources and writes to neither:
   text is identical (so a bundle embeds nothing);
 - Lattice 1's library (`<home>/archive/v1`, `docs/` and `lost/`): a note per
   `.md`, `index.md` included, named `v1/` plus its path, type `Lattice 1`, each
-  tagged `old` with a stale-after date in the past (which search already demotes
-  by half), stubs also tagged `full-text-lost`, and the two generated title
-  lists at the top archived. Embedding it takes minutes and several GB of memory,
+  tagged `old` with a stale-after date in the past (search reports them as
+  old and does not demote them), stubs also tagged `full-text-lost`, and the
+  two generated title lists at the top archived. Embedding it takes minutes and several GB of memory,
   which is why it runs here, once, and never inside a session's server.
 
 ### The tools and their size

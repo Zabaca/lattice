@@ -42,12 +42,21 @@ lattice backup   # Take a snapshot of the store now (copied to another machine w
 lattice embed    # Embed what has no vector (`--retry-failed` retries permanent failures,
                  # `--reembed` moves the store to a changed model)
 lattice import   # Build the store from Lattice 2's markdown files and Lattice 1's library
+lattice vector   # Texts in a JSON Lines file to vectors in a file (--query for questions); opens no store
 ```
 
 Every command that reads the store says what to run when there is none:
 `lattice init` for an empty one, `lattice import` to bring notes in. Flags take
 the next word as their value, so they go after the words they go with
 (`lattice search "query" --json`).
+
+`lattice vector [--query] --in <file> --out <file>` is for another program that
+keeps its own store and only needs the configured embedding model (same
+`LATTICE_EMBED_*` variables as `embed`; `LATTICE_OFFLINE=1` keeps it off the
+network). It opens no store and makes no home. The input is JSON Lines (a JSON
+string a line); the output file has one JSON array of numbers a line, in order;
+standard output is one line saying the model and width. Files, not a pipe: a
+pipe cuts a long answer short at 64 KiB. `src/cli/commands/vector.ts`.
 
 `lattice rels <note>` takes either a note's name (`research/jev-reranker`) or its
 path (`research/jev-reranker.md`), and `--json` prints the same three relations

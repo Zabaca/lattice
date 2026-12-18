@@ -20,6 +20,7 @@ import { runRevert } from "./commands/revert.js";
 import { runSearch } from "./commands/search.js";
 import { runSql } from "./commands/sql.js";
 import { runStatus } from "./commands/status.js";
+import { runVector } from "./commands/vector.js";
 
 export interface CliOptions {
 	/** The argv tail: no executable, no script path. */
@@ -146,6 +147,14 @@ const COMMANDS: Record<string, CommandSpec> = {
 		requiredArgs: [],
 		flags: ["retry-failed", "reembed"],
 		run: runEmbed,
+	},
+	vector: {
+		usage: "lattice vector [--query] --in <file> --out <file>",
+		summary:
+			"Embed the texts of a JSON Lines file into a file of vectors, opening no store",
+		requiredArgs: [],
+		flags: ["query", "in", "out"],
+		run: runVector,
 	},
 	rels: {
 		usage: "lattice rels <note> [--json]",

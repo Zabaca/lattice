@@ -150,7 +150,27 @@ lattice export [dir]           # Write the store out as markdown (a copy, never 
 lattice backup [--remote host:dir]  # Snapshot the store now; copies it to another machine when one is named
 lattice embed                  # Embed what has no vector (--retry-failed, --reembed)
 lattice import                 # Build the store from Lattice 2's files and Lattice 1's library
+lattice vector --in a --out b  # Embed a JSON Lines file of texts into a file of vectors (--query for questions); opens no store
 ```
+
+### `lattice vector`
+
+For another program that keeps its own store and only needs this machine's
+embedding model. It selects the configured provider (the same
+`LATTICE_EMBED_*` variables as `embed`; set `LATTICE_OFFLINE=1` to keep it off
+the network), embeds, and opens no Lattice store.
+
+```bash
+lattice vector [--query] --in texts.jsonl --out vectors.jsonl
+```
+
+`texts.jsonl` holds one JSON string a line. `vectors.jsonl` gets one JSON array
+of numbers a line, in the same order, each of unit length. `--query` embeds the
+texts as questions rather than passages, which an asymmetric model such as the
+default needs for a search. Standard output is one line naming the model and the
+width of every vector (`{"model":"nomic-embed-text-v1.5","dim":512,"count":2,"kind":"passage"}`),
+which a caller records so it never compares vectors from two spaces. The answer
+goes to a file because a pipe cuts a long one short at 64 KiB.
 
 ### `lattice search`
 

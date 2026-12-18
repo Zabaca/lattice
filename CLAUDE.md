@@ -52,8 +52,11 @@ the next word as their value, so they go after the words they go with
 
 `lattice vector [--query] --in <file> --out <file>` is for another program that
 keeps its own store and only needs the configured embedding model (same
-`LATTICE_EMBED_*` variables as `embed`; `LATTICE_OFFLINE=1` keeps it off the
-network). It opens no store and makes no home. The input is JSON Lines (a JSON
+`LATTICE_EMBED_*` variables as `embed`). It opens no store. With the default
+`local` provider the weights are fetched once into `<home>/models` unless they
+are already there, and `LATTICE_OFFLINE=1` refuses that fetch (only the `local`
+provider reads it: the `openai` provider sends the texts to its endpoint
+regardless). The input is JSON Lines (a JSON
 string a line); the output file has one JSON array of numbers a line, in order;
 standard output is one line saying the model and width. Files, not a pipe: a
 pipe cuts a long answer short at 64 KiB. `src/cli/commands/vector.ts`.

@@ -1,6 +1,7 @@
-import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { embedGroups } from "../../embed/groups.js";
 import { selectProvider } from "../../embed/provider.js";
+import { workPath } from "../../utils/paths.js";
 import { text } from "../flags.js";
 import type { CommandContext, CommandOutput } from "../run.js";
 
@@ -8,9 +9,10 @@ import type { CommandContext, CommandOutput } from "../run.js";
  * `lattice vector`: texts in, vectors out, for a program that keeps its own
  * store and only needs this machine's embedding model.
  *
- * It opens no Lattice store and creates no home: it selects the configured
- * provider (the same environment variables as `embed` and `search`) and
- * embeds. The texts come from a file and the vectors go to a file, never
+ * It opens no Lattice store: it selects the configured provider (the same
+ * environment variables as `embed` and `search`) and embeds. The local model's
+ * weights are the one exception, fetched into the home's `models` folder the
+ * first time, as `init` would (`LATTICE_OFFLINE=1` refuses that). The texts come from a file and the vectors go to a file, never
  * through standard output, because a pipe cuts a long answer short at
  * 64 KiB and the vectors of a handful of texts are longer than that.
  *
@@ -41,15 +43,15 @@ export async function runVector(
 
 	const asQuery = context.flags.query !== undefined;
 	const provider = selectProvider(context.env, context.report);
+	const beside = workPath(outFile, "vector");
 	try {
 		const vectors: Float32Array[] = [];
 		if (asQuery) {
-			// A question is embedded as one: an asymmetric model is trained to be
-			// told which it is given.
-			for (let start = 0; start < texts.length; start += 16) {
-				vectors.push(
-					...(await provider.embedQuery(texts.slice(start, start + 16))),
-				);
+			// A question is embedded as one (an asymmetric model is trained to be
+			// told which it is given), one at a time as `recall` does, so a vector
+			// here is the vector a search would make.
+			for (const question of texts) {
+				vectors.push(...(await provider.embedQuery([question])));
 			}
 		} else {
 			for await (const group of embedGroups(provider, texts)) {
@@ -69,12 +71,12 @@ export async function runVector(
 		const lines = vectors.map((vector) => JSON.stringify(Array.from(vector)));
 		// Written beside and renamed over, so a stop never leaves half a file,
 		// and readable by its owner alone: the texts were someone's.
-		const beside = `${outFile}.${process.pid}.tmp`;
 		writeFileSync(beside, lines.map((line) => `${line}\n`).join(""), {
 			mode: 0o600,
 		});
 		renameSync(beside, outFile);
 	} catch (error) {
+		rmSync(beside, { force: true });
 		const message = error instanceof Error ? error.message : String(error);
 		return { code: 1, stderr: `vector failed: ${message}` };
 	} finally {

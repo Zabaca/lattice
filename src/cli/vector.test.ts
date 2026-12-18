@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import {
 	existsSync,
+	mkdirSync,
 	mkdtempSync,
+	readdirSync,
 	readFileSync,
 	statSync,
 	writeFileSync,
@@ -152,5 +154,20 @@ describe("lattice vector", () => {
 		expect(result.code).toBe(1);
 		expect(result.stderr).toContain("vector failed");
 		expect(existsSync(out)).toBe(false);
+	});
+});
+
+describe("lattice vector, a write that cannot finish", () => {
+	test("leaves no temporary file beside the output", async () => {
+		const { dir, inFile, home } = setup([JSON.stringify("text")]);
+		const out = join(dir, "is-a-folder");
+		mkdirSync(out);
+
+		const result = await run(["vector", "--in", inFile, "--out", out], home);
+
+		expect(result.code).toBe(1);
+		expect(readdirSync(dir).filter((name) => name.includes("vector"))).toEqual(
+			[],
+		);
 	});
 });

@@ -157,8 +157,10 @@ lattice vector --in a --out b  # Embed a JSON Lines file of texts into a file of
 
 For another program that keeps its own store and only needs this machine's
 embedding model. It selects the configured provider (the same
-`LATTICE_EMBED_*` variables as `embed`; set `LATTICE_OFFLINE=1` to keep it off
-the network), embeds, and opens no Lattice store.
+`LATTICE_EMBED_*` variables as `embed`), embeds, and opens no Lattice store. The
+local model's weights are fetched once into `<home>/models` unless they are
+already there; `LATTICE_OFFLINE=1` refuses that fetch (only the `local` provider
+reads it, so with `openai` the texts still go to its endpoint).
 
 ```bash
 lattice vector [--query] --in texts.jsonl --out vectors.jsonl
